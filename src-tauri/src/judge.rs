@@ -6,6 +6,7 @@ use crate::{
     names::{exact, generic, normal, same, similar, within},
 };
 use serde::Serialize;
+use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,8 @@ pub enum Area {
     CommonFiles,
     /// Een map die je zelf hebt toegevoegd.
     Custom,
+    /// De map Temp. Hier staan ook losse bestanden.
+    Temp,
 }
 
 /// Het venster maakt er een zin van.
@@ -49,6 +52,9 @@ pub struct Contents {
     pub bytes: u64,
     /// Dagen sinds de laatste wijziging.
     pub age: Option<u64>,
+    /// Het laatste moment waarop iets hierin gemaakt of gewijzigd is, mappen meegeteld.
+    /// Uitgepakte bestanden houden hun oude datum, dus alleen "gewijzigd" zegt niet genoeg.
+    pub touched: Option<SystemTime>,
     pub personal: Option<String>,
     /// Een game die hier zijn saves bewaart.
     pub game: Option<&'static str>,
@@ -172,6 +178,27 @@ pub fn keep(folder: &Folder, facts: &Facts) -> Vec<Reason> {
     tidy(reasons)
 }
 
+/// Tijdelijke bestanden. De naam zegt hier niets; het gaat erom of iets ze nog gebruikt.
+/// `before`: alles wat daarna nog is aangeraakt, blijft staan.
+pub fn judge_temp(path: &str, facts: &Facts, contents: &Contents, before: SystemTime) -> (Label, Vec<Reason>) {
+    let path = normal(path);
+    let programs = facts.programs.iter().filter(|p| !p.ghost && p.paths.iter().any(|p| within(p, &path))).map(|p| reason("program", &p.name));
+    let references = facts.references.iter().filter(|r| r.alive && within(&r.target, &path)).map(|r| reason(r.kind, if r.name.is_empty() { &r.target } else { &r.name }));
+    let running = facts.running.iter().filter(|p| within(p, &path)).map(|p| reason("running", p));
+    let mut used = tidy(programs.chain(references).chain(running).collect());
+    if contents.touched.is_some_and(|t| t >= before) {
+        used.push(reason("sinceStart", ""));
+    }
+    if !used.is_empty() {
+        return (Label::InUse, used);
+    }
+    let mut reasons = holds(facts, contents);
+    if contents.touched.is_none() {
+        reasons.push(reason("noDate", ""));
+    }
+    if reasons.is_empty() { (Label::Leftover, vec![reason("oldTemp", "")]) } else { (Label::Doubt, reasons) }
+}
+
 /// Dubbele redenen weg, en niet meer dan een handvol.
 fn tidy(reasons: Vec<Reason>) -> Vec<Reason> {
     let mut out: Vec<Reason> = Vec::new();
@@ -214,10 +241,9 @@ fn lived_here(path: &str, facts: &Facts) -> bool {
     facts.references.iter().any(|r| !r.alive && within(&r.target, path)) || facts.traces.iter().any(|t| !t.alive && within(&t.path, path))
 }
 
-/// Redenen om te twijfelen, nu we weten wat erin zit.
-fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
+/// Twijfel om wat erin zit, of omdat we iets niet konden nagaan.
+fn holds(facts: &Facts, contents: &Contents) -> Vec<Reason> {
     let mut reasons = Vec::new();
-    let path = normal(folder.path);
     if let Some(game) = contents.game {
         reasons.push(reason("save", game));
     }
@@ -233,6 +259,13 @@ fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
     if !facts.failed.is_empty() {
         reasons.push(reason("sourceFailed", facts.failed.join(", ")));
     }
+    reasons
+}
+
+/// Redenen om te twijfelen, nu we weten wat erin zit.
+fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
+    let mut reasons = holds(facts, contents);
+    let path = normal(folder.path);
     match contents.age {
         Some(days) if days < RECENT_DAYS => reasons.push(reason("recent", days.to_string())),
         None if contents.files > 0 => reasons.push(reason("noDate", "")),
@@ -298,6 +331,31 @@ mod tests {
     use crate::facts::{Program, Reference, Trace};
 
     const LOCAL: &str = r"C:\Users\ik\AppData\Local";
+
+    #[test]
+    fn temporary_files() {
+        use std::time::Duration;
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let (old, new) = (start - Duration::from_secs(1), start);
+        let path = r"C:\Users\ik\AppData\Local\Temp\abc";
+        let judge = |facts: &Facts, contents: Contents| {
+            let (label, reasons) = judge_temp(path, facts, &contents, start);
+            (label, reasons[0].kind)
+        };
+        let calm = || Contents { files: 1, touched: Some(old), ..Default::default() };
+        let none = Facts::default();
+        assert_eq!(judge(&none, calm()), (Label::Leftover, "oldTemp"));
+        assert_eq!(judge(&none, Contents { touched: Some(new), ..calm() }), (Label::InUse, "sinceStart"));
+        assert_eq!(judge(&none, Contents { touched: None, ..calm() }), (Label::Doubt, "noDate"));
+        assert_eq!(judge(&none, Contents { personal: Some("cv.docx".into()), ..calm() }), (Label::Doubt, "personal"));
+        assert_eq!(judge(&none, Contents { unreadable: 1, ..calm() }), (Label::Doubt, "unreadable"));
+        assert_eq!(judge(&none, Contents { links: 1, ..calm() }), (Label::Doubt, "links"));
+        assert_eq!(judge(&Facts { failed: vec!["running"], ..Default::default() }, calm()), (Label::Doubt, "sourceFailed"));
+        let running = |exe: &str| Facts { running: vec![exe.to_lowercase()], ..Default::default() };
+        assert_eq!(judge(&running(&format!(r"{path}\setup.exe")), calm()), (Label::InUse, "running"));
+        // Een buurman met bijna dezelfde naam telt niet.
+        assert_eq!(judge(&running(&format!(r"{path}d\setup.exe")), calm()), (Label::Leftover, "oldTemp"));
+    }
 
     fn program(name: &str, publisher: &str, path: &str) -> Program {
         Program { name: name.into(), publisher: publisher.into(), paths: if path.is_empty() { vec![] } else { vec![normal(path)] }, ghost: false }

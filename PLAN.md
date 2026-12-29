@@ -12,7 +12,8 @@ Je vinkt zelf aan wat er gescand wordt:
 - AppData (Roaming, Local, Local\Programs en LocalLow)
 - ProgramData
 - Program Files en Program Files (x86)
-- Later: een zelfgekozen map, voor grote, oude en dubbele bestanden
+- Je map Temp, met een eigen tabblad
+- Mappen die je zelf toevoegt
 
 ## Hoe herkent hij een rest
 
@@ -65,12 +66,14 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 
 ## Veiligheid bij weggooien
 
-- Niets is vooraf aangevinkt en er is geen knop "alles opruimen".
+- Niets is vooraf aangevinkt en er is geen knop "alles opruimen". (De één-klik-knop uit de stappen hieronder verandert dit; die krijgt strengere regels.)
 - Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
 - Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
 - Vlak voor het weggooien worden alle controles opnieuw gedaan. Is er iets veranderd of in gebruik, dan blijft de map staan.
 - Twijfel kan alleen na een vraag "Are you sure?" met de redenen erbij.
 - In mappen die je zelf toevoegt is alles twijfel, tenzij er een programma in stond dat nu weg is. Te ruime keuzes en mappen van Windows worden geweigerd.
+- In Temp is alleen oud wat niet gemaakt of gewijzigd is sinds de laatste keer opstarten, en ook niet in de laatste dag. De aanmaakdatum telt mee, want uitgepakte bestanden houden hun oude wijzigingsdatum. Alleen `AppData\Local\Temp` telt, niet de variabele TEMP.
+- De vorige uitslag is alleen om te bekijken. Aanvinken kan pas na een nieuwe scan.
 - Boven 20 mappen of 5 GB vraagt de app een extra bevestiging.
 - De regels zitten in Rust en gelden altijd, wat het venster ook vraagt.
 - Hoofdmappen zoals AppData zelf kunnen nooit weg. Links naar andere mappen worden niet gevolgd.
@@ -85,7 +88,9 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.3: Windows-look**: menubalk, tabel, vakjes met reden, zelf mappen kiezen, licht/donker
 - [x] **v0.4: Engels**: de hele app in het Engels, tabblad All, een vraag met de reden bij twijfel
 - [x] **v0.4.1: nieuw icoon**: map die verkruimelt in vuurkleuren
-- [ ] **Uitslag bij het openen**: uitzoeken of de app bij het openen zelf scant, de laatste uitslag onthoudt, of allebei (eerst de oude uitslag tonen, dan op de achtergrond opnieuw scannen). Meten wat het kost
-- [ ] **v0.5: meer rechten en plekken**: beheerdersrechten voor alleen het weggooien uit Program Files en ProgramData, Temp-map opruimen (alles van voor de laatste keer opstarten, behalve wat in gebruik is of persoonlijk lijkt), andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
+- [x] **v0.5: Temp en openen**: Temp opruimen in een eigen tabblad, scannen bij het openen met intussen de vorige uitslag
+- [ ] **Eén-klik-knop** (wens van de gebruiker, plek in de volgorde nog kiezen): één klik en de app ruimt zelf zo veel mogelijk op, met een zo klein mogelijke kans op schade. Uitgangspunt: alleen "Leftovers" en oude Temp, nooit "Not sure"; alle controles blijven gelden; alles via de prullenbak en als één regel in het logboek, samen terug te zetten. Uitzoeken: welke resten zeker genoeg zijn (bijvoorbeeld meerdere bewijzen en lang niet gewijzigd), en welke caches veilig mee kunnen
+- [ ] **v0.6: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
+- [ ] **v0.7: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

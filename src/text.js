@@ -4,6 +4,7 @@ export const TABS = {
   all: ["All", "Everything CleanUp looked at. Click a column to sort."],
   leftover: ["Leftovers", "Probably left behind: the program seems to be gone, and there is no reason to keep the folder."],
   doubt: ["Not sure", "Unknown, changed recently, or it may hold something personal. You can remove these, but CleanUp shows you why it isn't sure first."],
+  temp: ["Temporary", "Files that programs left in the Temp folder. Old means: not touched since your laptop last started, and not in the last day. Tick the box at the top to select everything old."],
   kept: ["Always keep", "Chosen by you. These folders can't be removed until you turn that off."],
   inUse: ["In use", "Belongs to something that is still on your laptop. These folders always stay."],
   protected: ["Protected", "Part of Windows, drivers, or shared by several programs. These folders always stay."],
@@ -20,6 +21,7 @@ export const AREAS = {
   programFiles: "Program Files",
   programFilesX86: "Program Files (x86)",
   commonFiles: "Common Files",
+  temp: "Temp",
 };
 
 export const SOURCES = {
@@ -39,7 +41,12 @@ const count = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many
 
 export const days = (n) => (n === 0 ? "Today" : n === 1 ? "Yesterday" : n < 60 ? `${n} days ago` : n < 730 ? `${Math.round(n / 30.4)} months ago` : `${Math.floor(n / 365)} years ago`);
 
+// Temp heeft een eigen tabblad; daar staat het oordeel in een kolom.
+export const TEMP = { leftover: "Old", doubt: "Not sure", inUse: "In use" };
+
 const REASONS = {
+  oldTemp: () => "Temporary, and nothing has touched it since your laptop last started.",
+  sinceStart: () => "Created or changed since your laptop last started, or in the last day. A program may still need it.",
   program: (d) => `Belongs to ${d}, which is still installed.`,
   publisher: (d) => `There is still a program by ${d} on your laptop.`,
   package: (d) => `Belongs to the Store app ${d}.`,
@@ -77,6 +84,7 @@ const REASONS = {
 
 // Waarom iets niet kan. Alles wat hier niet staat, is een gewone reden van hierboven.
 const PROBLEMS = {
+  oldResults: () => "These are the results of last time. You can remove things after a new scan.",
   busy: () => "CleanUp is still busy with something else.",
   failed: (d) => `That didn't work.${d ? ` Windows says: ${d}` : ""}`,
   kept: () => "You chose to always keep this folder.",
@@ -111,6 +119,7 @@ const PROBLEMS = {
 };
 export const explain = (problem) => (problem?.kind ? (PROBLEMS[problem.kind] ?? REASONS[problem.kind] ?? (() => problem.kind))(problem.detail) : String(problem));
 export const folders = (n) => count(n, "folder");
+export const items = (n) => count(n, "item");
 export const number = (n) => n.toLocaleString("en-GB");
 
 export function size(bytes) {

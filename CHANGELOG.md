@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0 (2026-12-29)
+
+- New tab "Temporary": clean up old files in the Temp folder. One checkbox at the top selects everything old
+- Old means: not created or changed since your laptop last started, and not in the last day. Anything newer or in use stays, and anything that may be personal is marked "Not sure"
+- Temporary files that you remove together are one line in the log, and you can restore them together
+- CleanUp now scans when you open it. Until that is done you see the results of last time, which you can look at but not remove yet
+- You can look around in the results while a scan is running
+- After an update, Windows shows the new icon right away
+
 ## v0.4.1 (2026-12-29)
 
 - New icon: a folder that crumbles away in fire colours, with a sharper version for small sizes. The installer has it too

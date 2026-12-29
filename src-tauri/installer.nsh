@@ -4,3 +4,8 @@
     Sleep 1500
   ${EndIf}
 !macroend
+
+; Windows onthoudt iconen. Zonder dit seintje blijft na een update het oude icoon staan.
+!macro NSIS_HOOK_POSTINSTALL
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+!macroend

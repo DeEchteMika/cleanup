@@ -53,7 +53,26 @@ async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, fol
     })
     .await??;
     *app.state::<Last>().lock().unwrap() = report.clone();
+    remember(&app);
     Ok(report)
+}
+
+/// Bewaart de uitslag voor de volgende keer openen. Lukt dat niet, dan is dat niet erg.
+/// Op de achtergrond, want een klik hoort hier niet op te wachten.
+fn remember(app: &AppHandle) {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Eén tegelijk, en pas daarna kijken: zo wint altijd de nieuwste stand.
+        let _one = WRITING.lock();
+        let report = app.state::<Last>().lock().unwrap().clone();
+        let _ = app.state::<Store>().save_last(remove::now(), &report);
+    });
+}
+
+#[tauri::command]
+fn last_report(app: AppHandle) -> serde_json::Value {
+    app.state::<Store>().last()
 }
 
 #[tauri::command]
@@ -67,6 +86,12 @@ fn open_folder(app: AppHandle, last: State<Last>, path: PathBuf) -> Result<(), R
 #[tauri::command]
 async fn set_kept(app: AppHandle, lock: State<'_, Busy>, path: PathBuf, keep: bool) -> Result<(), Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
+    change_kept(&app, path, keep)?;
+    remember(&app);
+    Ok(())
+}
+
+fn change_kept(app: &AppHandle, path: PathBuf, keep: bool) -> Result<(), Reason> {
     let last = app.state::<Last>();
     let mut last = last.lock().unwrap();
     let found = last.found.iter_mut().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
@@ -146,6 +171,7 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     let outcomes = outcomes?;
     let last = app.state::<Last>();
     last.lock().unwrap().found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && f.path.starts_with(&o.path)));
+    remember(&app);
     Ok(outcomes)
 }
 
@@ -155,12 +181,17 @@ async fn get_log(app: AppHandle) -> Result<Vec<Logged>, Reason> {
 }
 
 #[tauri::command]
-async fn restore(app: AppHandle, lock: State<'_, Busy>, id: u64) -> Result<(), Reason> {
+async fn restore(app: AppHandle, lock: State<'_, Busy>, ids: Vec<u64>) -> Result<Vec<Outcome>, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
     let moving = &app.state::<Moving>().0;
     moving.store(true, Ordering::SeqCst);
     let window = app.clone();
-    let result = work(move || remove::restore(&window.state::<Store>(), id)).await;
+    let result = work(move || {
+        remove::restore(&window.state::<Store>(), &ids, |done, total| {
+            let _ = window.emit("restoring", (done, total));
+        })
+    })
+    .await;
     moving.store(false, Ordering::SeqCst);
     result?
 }
@@ -171,9 +202,10 @@ async fn find_update(app: AppHandle) -> Result<Option<update::Newer>, Reason> {
 }
 
 /// Houdt het slot vast: de installer sluit de app, en dat mag niet tijdens het weggooien.
+/// Bij het openen loopt er meteen een scan; daar wachten we even op.
 #[tauri::command]
 async fn install_update(app: AppHandle, lock: State<'_, Busy>) -> Result<(), Reason> {
-    let _busy = lock.0.try_lock().map_err(busy)?;
+    let _busy = lock.0.lock().await;
     update::install(&app).await
 }
 
@@ -207,7 +239,7 @@ pub fn run() {
                 let _ = window.emit("wait", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![start_scan, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
         .expect("CleanUp could not start");
 }

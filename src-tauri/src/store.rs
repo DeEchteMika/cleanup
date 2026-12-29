@@ -1,7 +1,10 @@
 //! Het logboek en de lijst "altijd houden". Is een bestand onleesbaar, dan stoppen we:
 //! doorgaan zou kunnen betekenen dat een map die je wilde houden toch weg mag.
 
-use crate::judge::{Area, Reason};
+use crate::{
+    judge::{Area, Reason},
+    scan::Report,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fs, io, path::PathBuf};
 
@@ -28,6 +31,9 @@ pub struct Entry {
     pub state: State,
     /// Waar hij in de prullenbak staat.
     pub trash: Option<String>,
+    /// Tijdelijke bestanden die samen zijn weggegooid, vormen één regel in het logboek.
+    #[serde(default)]
+    pub batch: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,7 +72,7 @@ impl Store {
         drop(file);
         // Een virusscanner houdt een nieuw bestand soms heel even vast.
         let target = self.folder.join(name);
-        for _ in 0..10 {
+        for _ in 0..40 {
             if fs::rename(&new, &target).is_ok() {
                 return Ok(());
             }
@@ -95,6 +101,20 @@ impl Store {
 
     pub fn save_folders(&self, folders: &[PathBuf]) -> io::Result<()> {
         self.write("folders.json", &folders)
+    }
+
+    /// De vorige uitslag, alleen om te laten zien bij het openen. Weggooien kan pas na een nieuwe scan.
+    pub fn last(&self) -> serde_json::Value {
+        self.read("last.json").unwrap_or_default()
+    }
+
+    pub fn save_last(&self, at: i64, report: &Report) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Last<'a> {
+            at: i64,
+            report: &'a Report,
+        }
+        self.write("last.json", &Last { at, report })
     }
 
     /// "light", "dark" of leeg voor wat Windows gebruikt. Een kapot bestand maakt hier niets uit.

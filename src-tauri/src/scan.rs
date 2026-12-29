@@ -3,7 +3,7 @@
 use crate::{
     custom,
     facts::{Facts, Ghost},
-    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, keep, stays},
+    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, stays},
     names::{normal, squash},
     remove::allowed,
     saves::game_in,
@@ -17,8 +17,9 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Found {
@@ -57,6 +58,8 @@ pub fn place(area: Area) -> Option<PathBuf> {
         Area::ProgramFiles => from("ProgramFiles"),
         Area::ProgramFilesX86 => from("ProgramFiles(x86)"),
         Area::CommonFiles => from("CommonProgramFiles"),
+        // Bewust niet de variabele TEMP: die kan naar elke map wijzen.
+        Area::Temp => Some(from("LOCALAPPDATA")?.join("Temp")),
         Area::Custom => None,
     }
 }
@@ -93,10 +96,42 @@ fn personal(name: &str, folder: bool) -> bool {
         || ["bookmarks", "login data", "logins.json", "key4.db", "places.sqlite", "wallet.dat", "id_rsa", "id_ed25519", "sitemanager.xml"].contains(&name.as_str())
 }
 
-pub fn measure(folder: &Path) -> Contents {
+fn days_ago(time: SystemTime) -> u64 {
+    SystemTime::now().duration_since(time).map_or(0, |d| d.as_secs() / 86_400)
+}
+
+/// Tijdelijke bestanden van voor dit moment zijn oud: van voor de laatste keer opstarten, en minstens een dag oud.
+/// Die dag is voor installaties die na het opstarten nog verder gaan.
+fn old_before() -> SystemTime {
+    let day = Duration::from_secs(86_400);
+    SystemTime::now() - Duration::from_millis(unsafe { GetTickCount64() }).max(day)
+}
+
+/// Meet een map, of een los bestand.
+pub fn measure(path: &Path) -> Contents {
     let mut contents = Contents::default();
     let mut newest: Option<SystemTime> = None;
-    let mut todo = vec![folder.to_path_buf()];
+    let mut todo = Vec::new();
+    let mut count = |contents: &mut Contents, name: &str, meta: &fs::Metadata| {
+        if contents.personal.is_none() && personal(name, meta.is_dir()) {
+            contents.personal = Some(name.into());
+        }
+        contents.touched = contents.touched.max(meta.modified().ok()).max(meta.created().ok());
+        if !meta.is_dir() {
+            contents.files += 1;
+            contents.bytes += meta.len();
+            contents.programs += u64::from(name.to_lowercase().ends_with(".exe"));
+            newest = newest.max(meta.modified().ok());
+        }
+    };
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            contents.touched = meta.modified().ok().max(meta.created().ok());
+            todo.push(path.to_path_buf());
+        }
+        Ok(meta) => count(&mut contents, &path.file_name().unwrap_or_default().to_string_lossy(), &meta),
+        Err(_) => contents.unreadable = 1,
+    }
     while let Some(folder) = todo.pop() {
         let Ok(entries) = fs::read_dir(&folder) else {
             contents.unreadable += 1;
@@ -111,22 +146,14 @@ pub fn measure(folder: &Path) -> Contents {
                 contents.links += 1;
                 continue;
             }
-            let name = entry.file_name();
-            if contents.personal.is_none() && personal(&name.to_string_lossy(), meta.is_dir()) {
-                contents.personal = Some(name.to_string_lossy().into_owned());
-            }
+            count(&mut contents, &entry.file_name().to_string_lossy(), &meta);
             if meta.is_dir() {
                 todo.push(entry.path());
-            } else {
-                contents.files += 1;
-                contents.bytes += meta.len();
-                contents.programs += u64::from(name.to_string_lossy().to_lowercase().ends_with(".exe"));
-                newest = newest.max(meta.modified().ok());
             }
         }
     }
     // Een datum in de toekomst telt als vandaag.
-    contents.age = newest.map(|t| SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs() / 86_400));
+    contents.age = newest.map(days_ago);
     contents
 }
 
@@ -158,14 +185,14 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
         };
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_dir() || is_link(&meta) {
+            if is_link(&meta) || !(meta.is_dir() || area == Area::Temp) {
                 continue;
             }
             let label = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             // Binnen Microsoft beoordelen we alleen Edge; de rest is van Windows.
             let edge = path.join("Edge");
-            if area != Area::Custom && label.eq_ignore_ascii_case("Microsoft") && is_edge(&edge.to_string_lossy()) && edge.is_dir() {
+            if !matches!(area, Area::Custom | Area::Temp) && label.eq_ignore_ascii_case("Microsoft") && is_edge(&edge.to_string_lossy()) && edge.is_dir() {
                 out.push(Candidate { area, root: root.clone(), label: r"Microsoft\Edge".into(), path: edge });
             }
             out.push(Candidate { area, root: root.clone(), label, path });
@@ -176,11 +203,20 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
 
 fn look(candidate: &Candidate, facts: &Facts) -> Found {
     let path = candidate.path.to_string_lossy();
+    if candidate.area == Area::Temp {
+        let contents = measure(&candidate.path);
+        let (label, reasons) = judge_temp(&path, facts, &contents, old_before());
+        return found(candidate, label, reasons, Some(Contents { age: contents.touched.map(days_ago), ..contents }));
+    }
     let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
     let folder = Folder { area: candidate.area, name: &name, path: &path };
     let stays = (!is_edge(&path) && stays(candidate.area, &name)) || !keep(&folder, facts).is_empty();
     let contents = if stays { None } else { Some(Contents { game: game_in(candidate.area, &candidate.path), ..measure(&candidate.path) }) };
     let (label, reasons) = judge(&folder, facts, contents.as_ref().unwrap_or(&Contents::default()));
+    found(candidate, label, reasons, contents)
+}
+
+fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Option<Contents>) -> Found {
     Found {
         area: candidate.area,
         root: candidate.root.clone(),
@@ -262,12 +298,32 @@ mod tests {
         assert_eq!(contents.age, Some(0));
     }
 
+    #[test]
+    fn a_single_file_and_its_dates() {
+        use std::os::windows::fs::FileTimesExt;
+        let file = std::env::temp_dir().join(format!("cleanup-los-{}.docx", std::process::id()));
+        fs::write(&file, "abc").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(900 * 86_400);
+        let set = |times| fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
+        // Net uitgepakt: oude wijzigingsdatum, maar pas gemaakt.
+        set(fs::FileTimes::new().set_modified(old));
+        let unpacked = measure(&file);
+        set(fs::FileTimes::new().set_modified(old).set_created(old));
+        let really_old = measure(&file);
+        fs::remove_file(&file).unwrap();
+        assert_eq!((unpacked.files, unpacked.bytes, unpacked.age), (1, 3, Some(900)));
+        assert!(unpacked.personal.is_some());
+        assert!(unpacked.touched.unwrap() > old_before());
+        assert!(really_old.touched.unwrap() < old_before());
+        assert_eq!(measure(&file).unreadable, 1);
+    }
+
     /// Kijkt naar deze laptop: cargo test laptop -- --ignored --nocapture
     #[test]
     #[ignore]
     fn laptop() {
         let start = std::time::Instant::now();
-        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles];
+        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles, Area::Temp];
         let report = scan(&areas, &[], &[], |_, _| {});
         for label in [Label::Leftover, Label::Doubt, Label::InUse, Label::Protected] {
             println!("\n== {label:?}");

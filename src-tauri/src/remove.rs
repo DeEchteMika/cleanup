@@ -13,7 +13,8 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    fs, io,
+    collections::{HashMap, HashSet},
+    fs,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -33,7 +34,7 @@ pub const MANY_BYTES: u64 = 5_000_000_000;
 
 /// Program Files en ProgramData zijn van alle gebruikers en vragen beheerdersrechten. Die blijven staan.
 pub fn allowed(area: Area) -> bool {
-    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom)
+    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom | Area::Temp)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,12 +63,13 @@ fn may(found: &Found, confirmed: bool) -> Result<(), Reason> {
 }
 
 /// Is het pad nog precies de map die we denken: een gewone map, direct onder `root`, zonder omweg via een link?
-fn same_place(path: &Path, inside: &str, root: &Path) -> Result<(), Reason> {
+/// Met `files` mag het ook een los bestand zijn; dat is alleen zo in Temp.
+fn same_place(path: &Path, inside: &str, root: &Path, files: bool) -> Result<(), Reason> {
     if inside.is_empty() || inside.split('\\').any(|part| part.is_empty() || part == "." || part == "..") || root.join(inside) != path {
         return Err(reason("notAllowed", ""));
     }
     let meta = fs::symlink_metadata(path).map_err(|_| reason("missing", ""))?;
-    if !meta.is_dir() || is_link(&meta) {
+    if is_link(&meta) || !(meta.is_dir() || files) {
         return Err(reason("moved", ""));
     }
     let real = |p: &Path| fs::canonicalize(p).map(|p| normal(&p.to_string_lossy()));
@@ -92,23 +94,31 @@ fn unchanged(before: &Found, now: &Found) -> Result<(), Reason> {
 }
 
 /// Heeft een programma nog een bestand open? We vragen elk bestand even voor onszelf; dat lukt dan niet.
-fn free(folder: &Path) -> Result<(), Reason> {
-    const IN_USE: [i32; 2] = [32, 33];
+fn free(path: &Path) -> Result<(), Reason> {
     let unknown = || reason("unreadable", "1");
-    let mut todo = vec![folder.to_path_buf()];
+    if !fs::symlink_metadata(path).map_err(|_| unknown())?.is_dir() {
+        return closed(path);
+    }
+    let mut todo = vec![path.to_path_buf()];
     while let Some(folder) = todo.pop() {
         for entry in fs::read_dir(&folder).map_err(|_| unknown())? {
             let entry = entry.map_err(|_| unknown())?;
             let kind = entry.file_type().map_err(|_| unknown())?;
             if kind.is_dir() {
                 todo.push(entry.path());
-            } else if let Err(error) = fs::OpenOptions::new().read(true).share_mode(0).open(entry.path()) {
-                let busy = error.raw_os_error().is_some_and(|code| IN_USE.contains(&code));
-                return Err(if busy { reason("fileInUse", entry.file_name().to_string_lossy()) } else { unknown() });
+            } else {
+                closed(&entry.path())?;
             }
         }
     }
     Ok(())
+}
+
+fn closed(file: &Path) -> Result<(), Reason> {
+    const IN_USE: [i32; 2] = [32, 33];
+    let Err(error) = fs::OpenOptions::new().read(true).share_mode(0).open(file) else { return Ok(()) };
+    let busy = error.raw_os_error().is_some_and(|code| IN_USE.contains(&code));
+    Err(if busy { reason("fileInUse", file.file_name().unwrap_or_default().to_string_lossy()) } else { reason("unreadable", "1") })
 }
 
 struct Bin {
@@ -147,68 +157,61 @@ impl Bin {
     }
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// De plek in de prullenbak van een map die daar net heen is gegaan.
-fn in_bin(path: &Path, since: i64) -> Option<String> {
-    find_in(&trash::os_limited::list().ok()?, path, since)
-}
-
-fn find_in(bin: &[trash::TrashItem], path: &Path, since: i64) -> Option<String> {
-    let path = normal(&path.to_string_lossy());
-    bin.iter()
-        .filter(|item| normal(&item.original_path().to_string_lossy()) == path && item.time_deleted >= since - 2)
-        .max_by_key(|item| item.time_deleted)
-        .map(|item| item.id.to_string_lossy().into_owned())
-}
-
-/// Alle controles, van goedkoop naar duur, en dan pas de prullenbak in.
-fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
+/// Alle controles, van goedkoop naar duur.
+fn check(found: &Found, root: &Path, confirmed: bool, facts: &Facts) -> Result<(), Reason> {
     may(found, confirmed)?;
     let inside = if !found.name.contains('\\') { found.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { found.name.clone() };
-    same_place(&found.path, &inside, root)?;
+    same_place(&found.path, &inside, root, found.area == Area::Temp)?;
     unchanged(found, &look_again(found, facts))?;
-    let bytes = found.bytes.unwrap_or(0);
-    if !Bin::of(&found.path)?.fits(bytes) {
-        return Err(reason("binFull", ""));
-    }
-    free(&found.path)?;
+    free(&found.path)
+}
 
-    // Eerst opschrijven. Lukt dat niet, dan gebeurt er niets.
-    let no_log = |_: io::Error| reason("noLog", "");
+/// Schrijft op wat er gaat gebeuren, en doet het dan pas. Lukt het opschrijven niet, dan gebeurt er niets.
+/// Waar het in de prullenbak terechtkomt, zoekt `log` later op.
+fn move_all(chosen: &[&Found], store: &Store, batch: Option<i64>) -> Result<Vec<Result<(), Reason>>, Reason> {
+    let no_log = |_| reason("noLog", "");
     let mut log = store.log().map_err(no_log)?;
-    let id = log.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-    let at = now();
-    log.push(Entry {
+    let first = log.len();
+    let next = log.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+    log.extend(chosen.iter().zip(next..).map(|(found, id)| Entry {
         id,
-        at,
+        at: now(),
         path: found.path.clone(),
         name: found.name.clone(),
         area: found.area,
-        bytes,
+        bytes: found.bytes.unwrap_or(0),
         files: found.files.unwrap_or(0),
         why: found.reasons.iter().map(Into::into).collect(),
         state: State::Started,
         trash: None,
-    });
+        batch,
+    }));
     store.save_log(&log).map_err(no_log)?;
 
-    let result = trash::delete(&found.path);
-    let gone = !found.path.exists();
-    let entry = log.last_mut().expect("net toegevoegd");
-    entry.state = if gone { State::Trashed } else { State::Failed };
-    entry.trash = if gone { in_bin(&found.path, at) } else { None };
-    // De map is al verplaatst; een fout hier mag dat niet verbergen. In het logboek staat dan nog "begonnen".
+    // Een groepje gaat in één opdracht; dat scheelt veel tijd. Wat dan nog staat, proberen we hieronder apart.
+    if chosen.len() > 1 {
+        let _ = trash::delete_all(chosen.iter().map(|f| &f.path));
+    }
+    let mut results = Vec::new();
+    for entry in &mut log[first..] {
+        let result = if fs::symlink_metadata(&entry.path).is_ok() { trash::delete(&entry.path) } else { Ok(()) };
+        let gone = fs::symlink_metadata(&entry.path).is_err();
+        entry.state = if gone { State::Trashed } else { State::Failed };
+        results.push(if gone {
+            Ok(())
+        } else if !complete(&entry.path, entry.files, entry.bytes) {
+            Err(reason("partly", ""))
+        } else {
+            Err(reason("failed", result.err().map(|e| e.to_string()).unwrap_or_default()))
+        });
+    }
+    // Alles is al verplaatst; een fout hier mag dat niet verbergen. In het logboek staat dan nog "begonnen".
     let _ = store.save_log(&log);
-    if gone {
-        return Ok(());
-    }
-    if !complete(&found.path, found.files.unwrap_or(0), bytes) {
-        return Err(reason("partly", ""));
-    }
-    Err(reason("failed", result.err().map(|e| e.to_string()).unwrap_or_default()))
+    Ok(results)
 }
 
 /// Staat alles er nog, of weer?
@@ -217,17 +220,47 @@ fn complete(folder: &Path, files: u64, bytes: u64) -> bool {
     now.unreadable == 0 && (now.files, now.bytes) == (files, bytes)
 }
 
+/// Van tijdelijke bestanden zijn er vaak honderden. Die gaan per groepje, zodat het logboek niet voor elk bestand
+/// opnieuw geschreven wordt. Zo klein dat er tussen controleren en weggooien weinig tijd zit.
+const GROUP: usize = 20;
+
 pub fn to_bin(chosen: &[(Found, bool)], store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
     let facts = Facts::collect();
-    let mut out = Vec::new();
-    for (done, (found, confirmed)) in chosen.iter().enumerate() {
-        progress(done, chosen.len());
-        // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
-        let root = if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
-        let result = root.and_then(|root| one(found, &root, *confirmed, &facts, store));
-        out.push(Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), refused: result.err() });
+    let start = now();
+    let temp = |found: &Found| found.area == Area::Temp;
+    let mut out: Vec<Outcome> = Vec::new();
+    for same in chosen.chunk_by(|a, b| temp(&a.0) == temp(&b.0)) {
+        let batch = temp(&same[0].0).then_some(start);
+        for group in same.chunks(if batch.is_some() { GROUP } else { 1 }) {
+            progress(out.len(), chosen.len());
+            // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
+            let root = |found: &Found| if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
+            out.extend(group_to_bin(group, root, &facts, store, batch));
+        }
     }
     out
+}
+
+fn group_to_bin(group: &[(Found, bool)], root: impl Fn(&Found) -> Result<PathBuf, Reason>, facts: &Facts, store: &Store, batch: Option<i64>) -> Vec<Outcome> {
+    let checked: Vec<Result<(), Reason>> = group.iter().map(|(found, confirmed)| check(found, &root(found)?, *confirmed, facts)).collect();
+    let fine: Vec<&Found> = group.iter().zip(&checked).filter(|(_, c)| c.is_ok()).map(|((found, _), _)| found).collect();
+    // Samen moeten ze in de prullenbak passen. Eén keer vragen per groepje, want Windows doet daar lang over.
+    let bytes = fine.iter().filter_map(|f| f.bytes).sum();
+    let room = |found: &&Found| if Bin::of(&found.path)?.fits(bytes) { Ok(()) } else { Err(reason("binFull", "")) };
+    let moved = fine.first().map_or(Ok(()), room).and_then(|()| if fine.is_empty() { Ok(vec![]) } else { move_all(&fine, store, batch) });
+    let mut moved = match moved {
+        Ok(results) => results,
+        Err(problem) => vec![Err(problem); fine.len()],
+    }
+    .into_iter();
+    group
+        .iter()
+        .zip(checked)
+        .map(|((found, _), check)| {
+            let refused = check.and_then(|()| moved.next().unwrap_or(Err(reason("failed", "")))).err();
+            Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), refused }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -241,35 +274,56 @@ pub struct Logged {
 pub fn log(store: &Store) -> Result<Vec<Logged>, Reason> {
     let mut log = store.log().map_err(|_| reason("logUnreadable", ""))?;
     let bin = if log.is_empty() { Vec::new() } else { trash::os_limited::list().map_err(|_| reason("binUnknown", ""))? };
-    // Viel de laptop uit tijdens het weggooien, dan staat hier nog "begonnen". De prullenbak weet hoe het afliep.
-    let mut repaired = false;
-    for entry in log.iter_mut().filter(|e| e.trash.is_none() && matches!(e.state, State::Started | State::Trashed)) {
-        if entry.path.exists() {
-            continue;
+    let ids: HashSet<String> = bin.iter().map(|item| item.id.to_string_lossy().into_owned()).collect();
+    // Net weggegooid, of de laptop viel daarbij uit: de prullenbak weet hoe het afliep.
+    let new = |e: &Entry| e.trash.is_none() && matches!(e.state, State::Started | State::Trashed);
+    if log.iter().any(new) {
+        let mut places: HashMap<String, Vec<&trash::TrashItem>> = HashMap::new();
+        for item in &bin {
+            places.entry(normal(&item.original_path().to_string_lossy())).or_default().push(item);
         }
-        if let Some(id) = find_in(&bin, &entry.path, entry.at) {
-            (entry.state, entry.trash, repaired) = (State::Trashed, Some(id), true);
+        let mut repaired = false;
+        for entry in log.iter_mut().filter(|e| new(e)) {
+            let Some(items) = places.get(&normal(&entry.path.to_string_lossy())) else { continue };
+            let item = items.iter().filter(|item| item.time_deleted >= entry.at - 2).max_by_key(|item| item.time_deleted);
+            if let Some(item) = item
+                && fs::symlink_metadata(&entry.path).is_err()
+            {
+                (entry.state, entry.trash, repaired) = (State::Trashed, Some(item.id.to_string_lossy().into_owned()), true);
+            }
         }
-    }
-    if repaired {
-        let _ = store.save_log(&log);
+        if repaired {
+            let _ = store.save_log(&log);
+        }
     }
     Ok(log
         .into_iter()
         .rev()
-        .map(|entry| Logged { can_restore: entry.state == State::Trashed && entry.trash.as_deref().is_some_and(|id| bin.iter().any(|item| item.id == *id)), entry })
+        .map(|entry| Logged { can_restore: entry.state == State::Trashed && entry.trash.as_deref().is_some_and(|id| ids.contains(id)), entry })
         .collect())
 }
 
-pub fn restore(store: &Store, id: u64) -> Result<(), Reason> {
+/// Zet terug wat bij deze nummers in het logboek hoort.
+pub fn restore(store: &Store, ids: &[u64], progress: impl Fn(usize, usize)) -> Result<Vec<Outcome>, Reason> {
     let mut log = store.log().map_err(|_| reason("logUnreadable", ""))?;
-    let entry = log.iter_mut().find(|e| e.id == id && e.state == State::Trashed).ok_or(reason("notInBin", ""))?;
-    let item = trash::os_limited::list()
-        .map_err(|_| reason("binUnknown", ""))?
-        .into_iter()
-        .find(|item| entry.trash.as_deref().is_some_and(|id| item.id == *id) && normal(&item.original_path().to_string_lossy()) == normal(&entry.path.to_string_lossy()))
+    let bin = trash::os_limited::list().map_err(|_| reason("binUnknown", ""))?;
+    let mut bin: HashMap<String, trash::TrashItem> = bin.into_iter().map(|item| (item.id.to_string_lossy().into_owned(), item)).collect();
+    let mut out = Vec::new();
+    for entry in log.iter_mut().filter(|e| ids.contains(&e.id)) {
+        progress(out.len(), ids.len());
+        let item = entry.trash.as_ref().and_then(|id| bin.remove(id));
+        let refused = put_back(entry, item).err();
+        out.push(Outcome { path: entry.path.clone(), name: entry.name.clone(), bytes: entry.bytes, refused });
+    }
+    store.save_log(&log).map_err(|_| reason("noLog", ""))?;
+    Ok(out)
+}
+
+fn put_back(entry: &mut Entry, item: Option<trash::TrashItem>) -> Result<(), Reason> {
+    let item = item
+        .filter(|item| entry.state == State::Trashed && normal(&item.original_path().to_string_lossy()) == normal(&entry.path.to_string_lossy()))
         .ok_or(reason("notInBin", ""))?;
-    // Nooit over een nieuwe map heen.
+    // Nooit over iets nieuws heen.
     if fs::symlink_metadata(&entry.path).is_ok() {
         return Err(reason("alreadyThere", ""));
     }
@@ -280,10 +334,8 @@ pub fn restore(store: &Store, id: u64) -> Result<(), Reason> {
     if !entry.path.exists() {
         return Err(reason("failed", result.err().map(|e| e.to_string()).unwrap_or_default()));
     }
-    let whole = complete(&entry.path, entry.files, entry.bytes);
     entry.state = State::Restored;
-    store.save_log(&log).map_err(|_| reason("noLog", ""))?;
-    if whole { Ok(()) } else { Err(reason("restoredPartly", "")) }
+    if complete(&entry.path, entry.files, entry.bytes) { Ok(()) } else { Err(reason("restoredPartly", "")) }
 }
 
 #[cfg(test)]
@@ -308,6 +360,15 @@ mod tests {
 
     fn kind(result: Result<(), Reason>) -> &'static str {
         result.map_or_else(|r| r.kind, |_| "ok")
+    }
+
+    fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
+        let out = group_to_bin(&[(found.clone(), confirmed)], |_| Ok(root.into()), facts, store, None);
+        out[0].refused.clone().map_or(Ok(()), Err)
+    }
+
+    fn back(store: &Store, id: u64) -> Result<(), Reason> {
+        restore(store, &[id], |_, _| {})?.remove(0).refused.map_or(Ok(()), Err)
     }
 
     fn sandbox(name: &str) -> PathBuf {
@@ -339,19 +400,22 @@ mod tests {
         fs::write(root.join("bestand"), "x").unwrap();
         std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
         let results = [
-            kind(same_place(&real, "Echt", &root)),
-            kind(same_place(&link, "Link", &root)),
+            kind(same_place(&real, "Echt", &root, false)),
+            kind(same_place(&link, "Link", &root, false)),
             // Via een link omhoog
-            kind(same_place(&link.join("Diep"), r"Link\Diep", &root)),
-            kind(same_place(&root.join("weg"), "weg", &root)),
-            kind(same_place(&root.join("bestand"), "bestand", &root)),
+            kind(same_place(&link.join("Diep"), r"Link\Diep", &root, false)),
+            kind(same_place(&root.join("weg"), "weg", &root, false)),
+            kind(same_place(&root.join("bestand"), "bestand", &root, false)),
             // De hoofdmap zelf, of erbuiten
-            kind(same_place(&root, "", &root)),
-            kind(same_place(&root.join(".."), "..", &root)),
-            kind(same_place(&real, "Anders", &root)),
+            kind(same_place(&root, "", &root, false)),
+            kind(same_place(&root.join(".."), "..", &root, false)),
+            kind(same_place(&real, "Anders", &root, false)),
         ];
+        // In Temp mag een los bestand wel, een link nog steeds niet.
+        let temp = [kind(same_place(&root.join("bestand"), "bestand", &root, true)), kind(same_place(&link, "Link", &root, true))];
         fs::remove_dir(&link).unwrap();
         fs::remove_dir_all(&root).unwrap();
+        assert_eq!(temp, ["ok", "moved"]);
         assert_eq!(results, ["ok", "moved", "moved", "missing", "moved", "notAllowed", "notAllowed", "notAllowed"]);
     }
 
@@ -433,14 +497,59 @@ mod tests {
         assert_eq!(store.log().unwrap()[0].state, State::Trashed);
         // Er staat intussen een nieuwe map: niet overschrijven.
         fs::create_dir(&folder).unwrap();
-        assert_eq!(kind(restore(&store, 1)), "alreadyThere");
+        assert_eq!(kind(back(&store, 1)), "alreadyThere");
         fs::remove_dir(&folder).unwrap();
-        assert_eq!(kind(restore(&store, 1)), "ok");
+        assert_eq!(kind(back(&store, 1)), "ok");
         // Elk bestand moet byte voor byte hetzelfde zijn.
         assert!(contents(&folder) == before);
-        assert_eq!(kind(restore(&store, 1)), "notInBin");
+        assert_eq!(kind(back(&store, 1)), "notInBin");
         std::process::Command::new("attrib").args(["-R", "-H", "-S"]).arg(folder.join("vast.txt")).output().unwrap();
         fs::remove_dir_all(format!(r"\\?\{}", root.display())).unwrap();
+    }
+
+    /// Losse bestanden samen heen en terug, met één ertussen die in gebruik is.
+    #[test]
+    #[ignore]
+    fn round_trip_group() {
+        let root = sandbox("groep");
+        let store = Store { folder: root.join("data") };
+        let paths: Vec<PathBuf> = (0..5).map(|i| root.join(format!("nep{i}.tmp"))).collect();
+        let group: Vec<(Found, bool)> = paths
+            .iter()
+            .map(|path| {
+                fs::write(path, "abc").unwrap();
+                (look_again(&found(Area::Temp, path, Label::Doubt), &Facts::default()), true)
+            })
+            .collect();
+        // Net gemaakt, dus nog in gebruik: niets gaat weg.
+        let refused = |out: &[Outcome]| out.iter().map(|o| o.refused.as_ref().map_or("ok", |r| r.kind)).collect::<Vec<_>>();
+        assert_eq!(refused(&group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1))), ["notAllowed"; 5]);
+        let group: Vec<(Found, bool)> = group.into_iter().map(|(f, c)| (Found { area: Area::Local, ..f }, c)).collect();
+        // Buiten Temp kan een los bestand nooit weg.
+        let group: Vec<_> = group.into_iter().map(|(f, c)| (Found { label: Label::Doubt, ..f }, c)).collect();
+        assert_eq!(refused(&group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1))), ["moved"; 5]);
+        age(&paths);
+        let group: Vec<_> = paths.iter().map(|p| (look_again(&found(Area::Temp, p, Label::Doubt), &Facts::default()), false)).collect();
+        assert!(group.iter().all(|(f, _)| f.label == Label::Leftover));
+        let open = fs::File::open(&paths[2]).unwrap();
+        let out = group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1));
+        drop(open);
+        assert_eq!(refused(&out), ["ok", "ok", "fileInUse", "ok", "ok"]);
+        assert_eq!(paths.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, false, true, false, false]);
+        let logged = log(&store).unwrap();
+        assert!(logged.len() == 4 && logged.iter().all(|l| l.can_restore && l.entry.batch == Some(1)));
+        let out = restore(&store, &[1, 2, 3, 4], |_, _| {}).unwrap();
+        assert_eq!(refused(&out), ["ok"; 4]);
+        assert!(paths.iter().all(|p| fs::read(p).unwrap() == b"abc"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn age(paths: &[PathBuf]) {
+        use std::os::windows::fs::FileTimesExt;
+        let old = SystemTime::now() - std::time::Duration::from_secs(900 * 86_400);
+        for path in paths {
+            fs::File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(old).set_created(old)).unwrap();
+        }
     }
 
     /// Elk pad met zijn inhoud en eigenschappen.

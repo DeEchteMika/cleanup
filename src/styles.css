@@ -65,6 +65,7 @@ th button { width: 100%; height: 100%; min-width: 0; padding: 0 6px; overflow: h
 th i { margin-left: 5px; color: var(--muted); font-style: normal; font-size: 9px; }
 td { height: 21px; padding: 0 6px; overflow: hidden; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); text-overflow: ellipsis; white-space: nowrap; }
 .number { text-align: right; font-variant-numeric: tabular-nums; }
+th.box input { display: block; margin: auto; }
 td.box { padding: 0; text-align: center; }
 td.box input { display: block; margin: auto; }
 td.box input[aria-disabled="true"] { opacity: 0.35; }

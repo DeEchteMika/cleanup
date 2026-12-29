@@ -1,4 +1,4 @@
-import { AREAS, SOURCES, TABS, days, explain, folders, number, size } from "./text.js";
+import { AREAS, SOURCES, TABS, TEMP, days, explain, folders, items, number, size } from "./text.js";
 import { initUpdates } from "./update.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -22,6 +22,8 @@ const STATES = {
 };
 
 let report = null;
+let fresh = false; // false: de uitslag van de vorige keer, alleen om te bekijken
+let seen = null; // wanneer die vorige uitslag gemaakt is
 let log = [];
 let own = [];
 let tab = "all";
@@ -42,14 +44,14 @@ function message(title, ...content) {
 
 const fail = (error) => message(explain(error));
 
-/** Eén ding tegelijk, met een balk onderin. */
-async function busy(text, job) {
+/** Eén ding tegelijk, met een balk onderin. Met `browse` kun je intussen rondkijken. */
+async function busy(text, job, browse = false) {
   if (working) return;
   working = true;
   say(text);
   $("#bar").removeAttribute("value");
   $("#bar").hidden = false;
-  $("#body").inert = true;
+  $("#body").inert = !browse;
   buttons();
   try {
     await job();
@@ -66,10 +68,13 @@ async function busy(text, job) {
 
 /* ---------- De tabel ---------- */
 
-const state = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recycle Bin" : "No longer found in the Recycle Bin");
+const back = (entry) => entry.parts.filter((e) => e.can_restore);
+const state = (entry) => (entry.parts?.length > 1 ? `${back(entry).length} of ${items(entry.parts.length)} in the Recycle Bin` : one(entry));
+const one = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recycle Bin" : "No longer found in the Recycle Bin");
 const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
-const group = (f) => (f.kept ? "kept" : f.label);
+const group = (f) => (f.kept ? "kept" : f.area === "temp" ? "temp" : f.label);
+const things = (rows) => (rows.some((f) => f.area === "temp") ? items : folders)(rows.length);
 const ORDER = Object.keys(TABS);
 
 // Titel, breedte, wat er staat, waarop je sorteert, en of het een getal is.
@@ -83,6 +88,7 @@ const FOLDER = [
 ];
 // In All staan alle soorten door elkaar, dus daar hoort een kolom bij die zegt wat het is.
 const ALL = [FOLDER[0], ["Status", "92px", (f) => TABS[group(f)][0], (f) => ORDER.indexOf(group(f))], ...FOLDER.slice(1)];
+const TEMPORARY = [FOLDER[0], ["Status", "92px", (f) => TEMP[f.label], (f) => TEMP[f.label]], ...FOLDER.slice(2)];
 const GHOST = [
   ["Name", "35%", (g) => g.name, (g) => g.name.toLowerCase()],
   ["Publisher", "25%", (g) => g.publisher || "Unknown", (g) => g.publisher.toLowerCase()],
@@ -95,7 +101,7 @@ const LOG = [
   ["Status", "210px", state, state],
   ["Was in", "", (e) => e.path, (e) => e.path.toLowerCase()],
 ];
-const columns = () => (tab === "all" ? ALL : tab === "log" ? LOG : tab === "ghosts" ? GHOST : FOLDER);
+const columns = () => (tab === "all" ? ALL : tab === "log" ? LOG : tab === "ghosts" ? GHOST : tab === "temp" ? TEMPORARY : FOLDER);
 const key = (row) => row.path && row.id === undefined ? row.path : (row.id ?? row.name);
 
 /** Een spookvermelding als regel in All. Er hoort geen map bij. */
@@ -106,8 +112,7 @@ function rowsOf(name) {
   if (!report) return [];
   if (name === "ghosts") return report.ghosts;
   if (name === "all") return [...report.found, ...report.ghosts.map(asRow)].sort((a, b) => ORDER.indexOf(group(a)) - ORDER.indexOf(group(b)));
-  if (name === "kept") return report.found.filter((f) => f.kept);
-  return report.found.filter((f) => f.label === name && !f.kept);
+  return report.found.filter((f) => group(f) === name);
 }
 
 function sorted() {
@@ -124,6 +129,7 @@ function blocked(f) {
   if (f.kept) return { kind: "kept" };
   if (["inUse", "protected", "ghosts"].includes(f.label)) return { kind: "notAllowed" };
   if (!f.can_trash) return { kind: "needsAdmin" };
+  if (!fresh) return { kind: "oldResults" };
   return null;
 }
 
@@ -161,6 +167,19 @@ function tableRow(row) {
   return tr;
 }
 
+/** Alleen bij Temp: alles wat oud is in één keer aan of uit. */
+function allOld() {
+  const old = rowsOf("temp").filter((f) => f.label === "leftover" && !blocked(f));
+  const input = el("input", { type: "checkbox", title: "Select everything old", disabled: !old.length, checked: old.length > 0 && old.every((f) => chosen.has(f.path)) });
+  input.setAttribute("aria-label", input.title);
+  input.addEventListener("change", () => {
+    for (const f of old) input.checked ? chosen.add(f.path) : chosen.delete(f.path);
+    show();
+    $("thead input").focus();
+  });
+  return input;
+}
+
 function show() {
   $("#tabs").replaceChildren(
     ...Object.entries(TABS).map(([name, [title]]) => {
@@ -186,23 +205,43 @@ function show() {
     return head;
   });
   if (isFolder()) {
-    const head = el("th", { title: "Select" });
+    const head = el("th", { title: "Select", className: "box" }, ...(tab === "temp" ? [allOld()] : []));
     head.style.width = "26px";
     heads.unshift(head);
   }
   $("thead tr").replaceChildren(...heads);
   const rows = sorted();
   $("tbody").replaceChildren(...rows.map(tableRow));
-  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "You haven't removed anything yet." : report ? "Nothing here." : "Choose on the left where CleanUp should look, then click Scan.";
+  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "You haven't removed anything yet." : working ? "Looking…" : report ? "Nothing here." : "Choose on the left where CleanUp should look, then click Scan.";
   if (!current()) selected = null;
   mark();
   totals();
 }
 
+/** Tijdelijke bestanden die samen weggingen, worden één regel. */
+async function getLog() {
+  const rows = [];
+  const batches = new Map();
+  for (const e of await invoke("get_log")) {
+    let row = e.batch && batches.get(e.batch);
+    if (!row) {
+      row = e.batch ? { ...e, name: "Temporary files", path: e.path.slice(0, e.path.lastIndexOf("\\")), bytes: 0, parts: [], why: [] } : { ...e, parts: [] };
+      if (e.batch) batches.set(e.batch, row);
+      rows.push(row);
+    }
+    row.parts.push(e);
+    if (e.batch) {
+      row.bytes += e.bytes;
+      row.can_restore ||= e.can_restore;
+    }
+  }
+  return rows;
+}
+
 async function go(name) {
   tab = name;
   selected = null;
-  if (name === "log") log = await invoke("get_log").catch((error) => (fail(error), []));
+  if (name === "log") log = await getLog().catch((error) => (fail(error), []));
   $("#list").scrollTo(0, 0);
   show();
   $('#tabs [aria-selected="true"]').focus();
@@ -236,7 +275,7 @@ function details() {
   if (tab === "log") {
     const parts = [el("h2", { textContent: row.name }), el("p", { textContent: `${state(row)}. Removed on ${moment(row.at)}.` }), muted(row.path), list(row.why)];
     if (row.can_restore) {
-      const button = el("button", { type: "button", id: "restore", textContent: "Restore" });
+      const button = el("button", { type: "button", id: "restore", textContent: "Restore", disabled: working });
       button.addEventListener("click", () => restore(row));
       parts.splice(2, 0, el("p", {}, button));
     }
@@ -250,10 +289,11 @@ function details() {
 function buttons() {
   const row = isFolder() ? current() : null;
   $("#scan").disabled = $("#add").disabled = $("#to-log").disabled = working;
-  $("#open").disabled = working || !row || row.label === "ghosts";
-  $("#keep").disabled = working || !row || !["leftover", "doubt"].includes(row.label);
+  $("#open").disabled = working || !fresh || !row || row.label === "ghosts";
+  $("#keep").disabled = working || !fresh || !row || !["leftover", "doubt"].includes(row.label);
   $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
   $("#trash").disabled = working || !chosen.size;
+  if ($("#restore")) $("#restore").disabled = working;
 }
 
 const total = (rows) => rows.reduce((sum, row) => sum + (row.bytes ?? 0), 0);
@@ -261,7 +301,7 @@ const picked = () => report?.found.filter((f) => chosen.has(f.path)) ?? [];
 
 function totals() {
   const rows = picked();
-  $("#chosen").textContent = rows.length ? `${folders(rows.length)} selected, ${size(total(rows))}` : "Nothing selected";
+  $("#chosen").textContent = rows.length ? `${things(rows)} selected, ${size(total(rows))}` : "Nothing selected";
   buttons();
 }
 
@@ -281,6 +321,7 @@ async function keep() {
   chosen.delete(row.path);
   say(row.kept ? `${row.name} will always be kept.` : `${row.name} is no longer on the Always keep list.`);
   show();
+  if (document.activeElement === document.body) $('tbody tr[tabindex="0"]')?.focus();
 }
 
 /** Vraagt of je het zeker weet, met de redenen erbij. Twijfelgevallen staan bovenaan. */
@@ -289,8 +330,8 @@ function confirmed(rows) {
   const doubts = rows.filter((f) => f.label === "doubt");
   const many = rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
   const one = rows.length === 1;
-  $("#confirm-title").textContent = doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${folders(rows.length)} to the Recycle Bin?`;
-  const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${folders(rows.length)}. See why below. `;
+  $("#confirm-title").textContent = doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${things(rows)} to the Recycle Bin?`;
+  const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${things(rows)}. See why below. `;
   $("#confirm-text").textContent = `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.`;
   $("#confirm-list").replaceChildren(
     ...[...doubts, ...rows.filter((f) => f.label !== "doubt")].map((f) => {
@@ -321,15 +362,18 @@ async function trash() {
     const outcomes = await invoke("trash_folders", { paths: rows.map((f) => f.path), reviewed: answer.reviewed });
     const gone = outcomes.filter((o) => !o.refused);
     const stayed = outcomes.filter((o) => o.refused);
-    report.found = report.found.filter((f) => !gone.some((o) => f.path === o.path || f.path.startsWith(`${o.path}\\`)));
+    const away = new Set(gone.map((o) => o.path));
+    const inside = gone.filter((o) => !rows.some((f) => f.path === o.path && f.area === "temp"));
+    report.found = report.found.filter((f) => !away.has(f.path) && !inside.some((o) => f.path.startsWith(`${o.path}\\`)));
+    const kind = (list) => things(list.map((o) => rows.find((f) => f.path === o.path)));
     chosen.clear();
     show();
-    const text = gone.length ? `${folders(gone.length)} moved to the Recycle Bin, ${size(total(gone))}.` : "Nothing was removed.";
+    const text = gone.length ? `${kind(gone)} moved to the Recycle Bin, ${size(total(gone))}.` : "Nothing was removed.";
     say(text);
     if (stayed.length) {
       message(
         text,
-        el("p", { textContent: `${folders(stayed.length)} stayed in place:` }),
+        el("p", { textContent: `${kind(stayed)} stayed in place:` }),
         el("ul", {}, ...stayed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))),
       );
     }
@@ -339,10 +383,13 @@ async function trash() {
 const restore = (entry) =>
   busy("Restoring…", async () => {
     try {
-      await invoke("restore", { id: entry.id });
-      say(`${entry.name} is back in its old place. Scan again to see it in the list.`);
+      const parts = back(entry);
+      const failed = (await invoke("restore", { ids: parts.map((e) => e.id) })).filter((o) => o.refused);
+      if (parts.length === 1 && failed.length) throw failed[0].refused;
+      say(parts.length === 1 ? `${parts[0].name} is back in its old place. Scan again to see it in the list.` : `${items(parts.length - failed.length)} restored. Scan again to see them in the list.`);
+      if (failed.length) message(`${items(failed.length)} couldn't be fully restored`, el("ul", {}, ...failed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))));
     } finally {
-      log = await invoke("get_log");
+      log = await getLog();
       show();
     }
   });
@@ -382,32 +429,36 @@ async function addFolder() {
   say(`${path} was added. Click Scan.`);
 }
 
-function scan() {
+/** Met `auto` (bij het openen) verspringt er niets en komen er geen vragen of meldingen in beeld. */
+function scan(auto = false) {
   if (working) return;
   const on = ticks().filter((b) => b.checked).map((b) => b.value);
   const areas = on.filter((value) => value in AREAS);
   const mine = on.filter((value) => own.includes(value));
-  if (!on.length) return message("Choose at least one place to look on the left.");
-  busy("Looking at which programs there are…", async () => {
-    report = null;
-    selected = null;
+  if (!on.length) return auto ? undefined : message("Choose at least one place to look on the left.");
+  const job = async () => {
+    fresh = false;
     chosen.clear();
-    tab = "all";
+    if (!auto) [tab, selected] = ["all", null];
     show();
-    report = await invoke("start_scan", { areas, folders: mine });
+    const result = await invoke("start_scan", { areas, folders: mine });
+    // De tabel wordt opnieuw gemaakt; wie er met het toetsenbord in zit, blijft op zijn plek.
+    const inside = $("tbody").contains(document.activeElement);
+    [report, fresh, seen] = [result, true, Date.now() / 1000];
     show();
-    say(`Done. Looked at ${folders(report.found.length)}.`);
-    if (report.failed.length) {
-      message("Not everything could be checked", el("p", { textContent: `This failed: ${report.failed.map((f) => SOURCES[f] ?? f).join(", ")}. The list may be incomplete.` }));
-    }
-  });
+    if (inside) mark(true);
+    const failed = report.failed.map((f) => SOURCES[f] ?? f).join(", ");
+    say(`Done. Looked at ${things(report.found)}.${failed ? ` This couldn't be checked: ${failed}.` : ""}`);
+    if (failed && !auto) message("Not everything could be checked", el("p", { textContent: `This failed: ${failed}. The list may be incomplete.` }));
+  };
+  return busy("Looking at which programs there are…", job, true);
 }
 
 /* ---------- Bediening ---------- */
 
 const run = (job) => () => Promise.resolve(job()).catch(fail);
 const ACTIONS = {
-  scan: run(scan),
+  scan: run(() => scan()),
   add: run(addFolder),
   open: run(openFolder),
   keep: run(keep),
@@ -482,7 +533,11 @@ listen("progress", ({ payload: [done, all] }) => {
   if (!working || done < ($("#bar").hasAttribute("value") ? $("#bar").value : 0)) return;
   $("#bar").max = all;
   $("#bar").value = done;
-  say(`Looking at folders: ${done} of ${all}`);
+  say(report && !fresh && seen ? `Looking again: ${done} of ${all}. Until then you see the results of ${moment(seen)}.` : `Looking: ${done} of ${all}`);
+});
+listen("restoring", ({ payload: [done, all] }) => {
+  $("#bar").max = all;
+  $("#bar").value = done;
 });
 listen("wait", () => say("One moment: CleanUp is moving something. You can close the window after that."));
 listen("trashing", ({ payload: [done, all] }) => {
@@ -499,9 +554,16 @@ try {
 }
 for (const input of ticks()) input.checked = !off.includes(input.value);
 say("Ready to scan");
-show();
-invoke("get_folders").then((list) => {
-  own = list;
-  showOwn(off);
-}, fail);
 initUpdates(explain, say);
+// Eerst de uitslag van de vorige keer, en intussen opnieuw kijken.
+try {
+  const last = await invoke("last_report");
+  if (last) [report, seen] = [last.report, last.at];
+  show();
+  own = await invoke("get_folders");
+  showOwn(off);
+  scan(true);
+} catch (error) {
+  show();
+  fail(error);
+}
