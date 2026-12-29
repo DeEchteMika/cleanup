@@ -4,7 +4,7 @@ export const TABS = {
   all: ["All", "Everything CleanUp looked at. Click a column to sort."],
   leftover: ["Leftovers", "Probably left behind: the program seems to be gone, and there is no reason to keep the folder."],
   doubt: ["Not sure", "Unknown, changed recently, or it may hold something personal. You can remove these, but CleanUp shows you why it isn't sure first."],
-  temp: ["Temporary", "Files that programs left in the Temp folder. Old means: not touched since your laptop last started, and not in the last day. Tick the box at the top to select everything old."],
+  temp: ["Temporary", "Files that programs left in the Temp folder. Old means: not touched since your laptop last started, and not in the last day. Select all takes everything that can go."],
   kept: ["Always keep", "Chosen by you. These folders can't be removed until you turn that off."],
   inUse: ["In use", "Belongs to something that is still on your laptop. These folders always stay."],
   protected: ["Protected", "Part of Windows, drivers, or shared by several programs. These folders always stay."],

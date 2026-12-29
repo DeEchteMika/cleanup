@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 (2026-12-29)
+
+- New button "Select all" (or Ctrl+A) in the tabs Temporary and Leftovers. It replaces the small box at the top of the Temporary list
+- Above the list you now see how many items you have selected, and how much space they take
+- The icon is now a red folder with fire
+
 ## v0.5.0 (2026-12-29)
 
 - New tab "Temporary": clean up old files in the Temp folder. One checkbox at the top selects everything old

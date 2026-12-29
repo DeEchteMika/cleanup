@@ -167,17 +167,18 @@ function tableRow(row) {
   return tr;
 }
 
-/** Alleen bij Temp: alles wat oud is in één keer aan of uit. */
-function allOld() {
-  const old = rowsOf("temp").filter((f) => f.label === "leftover" && !blocked(f));
-  const input = el("input", { type: "checkbox", title: "Select everything old", disabled: !old.length, checked: old.length > 0 && old.every((f) => chosen.has(f.path)) });
-  input.setAttribute("aria-label", input.title);
-  input.addEventListener("change", () => {
-    for (const f of old) input.checked ? chosen.add(f.path) : chosen.delete(f.path);
-    show();
-    $("thead input").focus();
-  });
-  return input;
+// Bij All en Not sure niet: daar moet je per map kijken.
+const EASY = ["leftover", "temp"];
+const pickable = () => (EASY.includes(tab) ? rowsOf(tab).filter((f) => !blocked(f)) : []);
+
+/** Alles in dit tabblad aan, of weer uit als alles al aan staat. */
+function selectAll() {
+  const rows = pickable();
+  if (working || !rows.length) return;
+  const on = !rows.every((f) => chosen.has(f.path));
+  for (const f of rows) on ? chosen.add(f.path) : chosen.delete(f.path);
+  for (const tr of $("tbody").children) tr.querySelector("input").checked = chosen.has(tr.dataset.key);
+  totals();
 }
 
 function show() {
@@ -205,7 +206,7 @@ function show() {
     return head;
   });
   if (isFolder()) {
-    const head = el("th", { title: "Select", className: "box" }, ...(tab === "temp" ? [allOld()] : []));
+    const head = el("th", { title: "Select" });
     head.style.width = "26px";
     heads.unshift(head);
   }
@@ -293,6 +294,11 @@ function buttons() {
   $("#keep").disabled = working || !fresh || !row || !["leftover", "doubt"].includes(row.label);
   $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
   $("#trash").disabled = working || !chosen.size;
+  const all = pickable();
+  $("#picks").hidden = !isFolder() || !report;
+  $("#all").hidden = !EASY.includes(tab);
+  $("#all").disabled = working || !all.length;
+  $("#all").textContent = all.length && all.every((f) => chosen.has(f.path)) ? "Select none" : "Select all";
   if ($("#restore")) $("#restore").disabled = working;
 }
 
@@ -302,6 +308,14 @@ const picked = () => report?.found.filter((f) => chosen.has(f.path)) ?? [];
 function totals() {
   const rows = picked();
   $("#chosen").textContent = rows.length ? `${things(rows)} selected, ${size(total(rows))}` : "Nothing selected";
+  if (isFolder() && report) {
+    // Wat je in een ander tabblad koos, gaat ook mee; dat moet je kunnen zien.
+    const here = rowsOf(tab).filter((f) => chosen.has(f.path));
+    const other = rows.length - here.length;
+    const fixed = rowsOf(tab).filter(blocked).length;
+    $("#picks b").textContent = `${number(here.length)} of ${number(rowsOf(tab).length)} selected${here.length ? `, ${size(total(here))}` : ""}`;
+    $("#picks span").textContent = [other && `${number(other)} more in other tabs`, fresh && EASY.includes(tab) && fixed && `${number(fixed)} can't be removed now`].filter(Boolean).join(" · ");
+  }
   buttons();
 }
 
@@ -463,6 +477,7 @@ const ACTIONS = {
   open: run(openFolder),
   keep: run(keep),
   trash: run(trash),
+  all: selectAll,
   log: run(() => !working && go("log")),
   clear: run(() => {
     chosen.clear();
@@ -471,7 +486,7 @@ const ACTIONS = {
   update: () => $("#find-update").click(),
   about: () => message($("#version").textContent, el("p", { textContent: "Finds leftovers of uninstalled programs. You choose what goes, and everything goes to the Recycle Bin." }), el("p", { textContent: "Locations of saved games: Ludusavi Manifest (MIT)." })),
 };
-for (const id of ["scan", "add", "open", "keep", "trash"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
+for (const id of ["scan", "add", "open", "keep", "trash", "all"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
 $("#to-log").addEventListener("click", ACTIONS.log);
 listen("menu", ({ payload }) => {
   if (!document.querySelector("dialog[open]")) ACTIONS[payload]?.();
@@ -520,6 +535,10 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (event.key === "F5" && !document.querySelector("dialog[open]")) ACTIONS.scan();
   } else if (!document.querySelector("dialog[open]") && !working) {
+    if (event.ctrlKey && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      selectAll();
+    }
     if (event.key === "Delete") ACTIONS.trash();
     if (event.key === "Escape") ACTIONS.clear();
   }

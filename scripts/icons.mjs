@@ -83,4 +83,6 @@ images.forEach(({ size, data }, i) => {
 });
 fs.writeFileSync(path.join(out, "icon.ico"), Buffer.concat([head, ...images.map((i) => i.data)]));
 fs.rmSync(temp, { recursive: true });
+// Cargo merkt een nieuw icoon niet op. Zo bouwt hij het toch opnieuw in het programma.
+fs.utimesSync("src-tauri/build.rs", new Date(), new Date());
 console.log(`icon.ico met ${images.map((i) => i.size).join(", ")}`);
