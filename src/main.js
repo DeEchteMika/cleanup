@@ -585,6 +585,8 @@ async function keep() {
 /** Een vraag met een lijst. Met `check` moet je eerst een vakje aanvinken; bij `option` mag dat, en lees je het daarna zelf uit. */
 function ask({ title, text, rows, yes, check, option }) {
   const dialog = $("#confirm");
+  // Eén vraag tegelijk: anders verandert de vraag onder je muis, en geldt je antwoord voor iets anders.
+  if (dialog.open || working) return Promise.resolve(false);
   $("#confirm-title").textContent = title;
   $("#confirm-text").textContent = text;
   $("#confirm-list").replaceChildren(...rows);
@@ -601,6 +603,11 @@ function ask({ title, text, rows, yes, check, option }) {
   $("#confirm-no").focus();
   return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), { once: true }));
 }
+
+// Alleen een klik op de knop zelf telt. Met Enter in het vakje zou de browser anders zelf op de eerste knop drukken.
+$("#confirm form").addEventListener("submit", (event) => event.preventDefault());
+$("#confirm-yes").addEventListener("click", () => $("#confirm").close("yes"));
+$("#confirm-no").addEventListener("click", () => $("#confirm").close("no"));
 
 /** Vraagt of je het zeker weet, met de redenen erbij. Twijfelgevallen staan bovenaan. */
 async function trash() {
@@ -642,7 +649,7 @@ async function quick() {
     rows: [
       ...line("Caches", "Your programs make these again. Some things may load slower the first time. Close your browsers and games first to clean more.", rows.filter((f) => f.area === "cache")),
       ...line("Old temporary files", "Not touched since your laptop last started.", rows.filter((f) => f.area === "temp")),
-      ...line("Leftovers", `The program is gone and nothing changed for 90 days, or the folder is empty: ${left.map((f) => f.name).join(", ")}`, left),
+      ...line("Empty leftovers", `Folders without any files in them: ${left.map((f) => f.name).join(", ")}`, left),
     ],
     yes: "Clean",
   });

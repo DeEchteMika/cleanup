@@ -4,7 +4,7 @@ use crate::{
     caches, custom,
     facts::{Facts, Ghost, dead_target, shortcut_folders, shortcuts_in},
     judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, secret, stays, sure},
-    names::{normal, squash},
+    names::{normal, squash, within},
     remove::shared,
     saves::game_in,
 };
@@ -38,6 +38,9 @@ pub struct Found {
     pub kept: bool,
     /// Zeker genoeg voor de snelle opruiming.
     pub sure: bool,
+    /// Wanneer er voor het laatst iets in veranderde.
+    #[serde(skip)]
+    pub touched: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -71,6 +74,18 @@ pub fn is_link(meta: &fs::Metadata) -> bool {
     meta.file_attributes() & REPARSE != 0
 }
 
+/// Staat (deels) niet op de laptop zelf maar in de cloud.
+fn is_online(meta: &fs::Metadata) -> bool {
+    const OFFLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+    meta.file_attributes() & OFFLINE != 0
+}
+
+/// Zo opent Windows precies deze naam: ook met een punt of spatie aan het eind, en ook als het pad erg lang is.
+pub fn literal(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    if text.as_bytes().get(1..3) == Some(b":\\") && path.to_str().is_some() { PathBuf::from(format!(r"\\?\{text}")) } else { path.to_path_buf() }
+}
+
 /// Mapnamen en bestanden die op iets persoonlijks wijzen.
 fn personal(name: &str, folder: bool) -> bool {
     if folder {
@@ -97,6 +112,26 @@ fn personal(name: &str, folder: bool) -> bool {
         || ["bookmarks", "login data", "logins.json", "key4.db", "places.sqlite", "wallet.dat", "id_rsa", "id_ed25519", "sitemanager.xml", "credentials", "credentials.json", ".credentials.json", ".git-credentials", "auth.json", ".env", ".netrc", ".npmrc", ".pypirc"].contains(&name.as_str())
 }
 
+/// Ruimer dan `personal`: hier kunnen foto's, gesprekken, wallets of eigen werk in zitten.
+/// Geldt niet voor Temp en caches, want daar staan zulke bestanden altijd.
+fn maybe_yours(name: &str, folder: bool) -> bool {
+    if folder {
+        let name = squash(name);
+        return ["wallet", "backup", "keystore", "vault"].iter().any(|word| name.contains(word))
+            || ["tdata", "leveldb", "indexeddb", "localstorage", "pictures", "photos", "music", "videos", "notes", "mail", "messages"].contains(&name.as_str());
+    }
+    let name = name.to_lowercase();
+    if ["readme", "license", "licence", "changelog", "notice"].iter().any(|word| name.contains(word)) {
+        return false;
+    }
+    let ends = [
+        ".avi", ".mov", ".jpg", ".jpeg", ".heic", ".raw", ".cr2", ".nef", ".mp3", ".m4a", ".flac", ".wav", ".md", ".rtf", ".csv", ".eml", ".vcf", ".zip", ".7z",
+        ".rar", ".bak", ".db", ".sqlite", ".sqlite3", ".ldb", ".seco", ".wallet", ".keystore", ".jks", ".ai", ".indd", ".xcf", ".kra", ".dwg", ".als", ".flp",
+        ".prproj", ".aep", ".vmdk", ".vdi", ".vhdx",
+    ];
+    ends.iter().any(|e| name.ends_with(e))
+}
+
 fn days_ago(time: SystemTime) -> u64 {
     SystemTime::now().duration_since(time).map_or(0, |d| d.as_secs() / 86_400)
 }
@@ -117,7 +152,11 @@ pub fn measure(path: &Path) -> Contents {
         if contents.personal.is_none() && personal(name, meta.is_dir()) {
             contents.personal = Some(name.into());
         }
+        if contents.yours.is_none() && maybe_yours(name, meta.is_dir()) {
+            contents.yours = Some(name.into());
+        }
         contents.touched = contents.touched.max(meta.modified().ok()).max(meta.created().ok());
+        contents.online += u64::from(is_online(meta));
         if !meta.is_dir() {
             contents.files += 1;
             contents.bytes += meta.len();
@@ -125,6 +164,7 @@ pub fn measure(path: &Path) -> Contents {
             newest = newest.max(meta.modified().ok());
         }
     };
+    let path = &literal(path);
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => {
             contents.touched = meta.modified().ok().max(meta.created().ok());
@@ -183,8 +223,12 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
     if areas.contains(&Area::Shortcut) {
         for (area, root) in shortcut_folders() {
             for path in shortcuts_in(&root) {
-                let Ok(inside) = path.strip_prefix(&root) else { continue };
-                out.push(Candidate { area, label: inside.to_string_lossy().into_owned(), root: root.clone(), path });
+                let Some(inside) = path.strip_prefix(&root).ok().and_then(Path::to_str) else { continue };
+                // Openen zou hem uit de cloud ophalen.
+                if fs::symlink_metadata(&path).is_ok_and(|meta| is_online(&meta)) {
+                    continue;
+                }
+                out.push(Candidate { area, label: inside.into(), root: root.clone(), path });
             }
         }
     }
@@ -206,7 +250,8 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
             if is_link(&meta) || !(meta.is_dir() || area == Area::Temp) {
                 continue;
             }
-            let label = entry.file_name().to_string_lossy().into_owned();
+            // Een naam met kapotte tekens kunnen we niet laten zien, dus ook niet aanraken.
+            let Ok(label) = entry.file_name().into_string() else { continue };
             if area == Area::Home && !label.starts_with('.') {
                 continue;
             }
@@ -256,7 +301,7 @@ fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Op
     let (files, age) = (contents.as_ref().map(|c| c.files), contents.as_ref().and_then(|c| c.age));
     Found {
         area: candidate.area,
-        sure: !shared(candidate.area) && sure(candidate.area, label, &reasons, files, age),
+        sure: !shared(candidate.area) && sure(candidate.area, label, files),
         root: candidate.root.clone(),
         name: candidate.label.clone(),
         path: candidate.path.clone(),
@@ -266,12 +311,35 @@ fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Op
         files,
         age,
         kept: false,
+        touched: contents.as_ref().and_then(|c| c.touched),
     }
 }
 
 /// Dezelfde map nog eens beoordelen, vlak voor het weggooien.
 pub fn look_again(found: &Found, facts: &Facts) -> Found {
     look(&Candidate { area: found.area, root: found.root.clone(), label: found.name.clone(), path: found.path.clone() }, facts)
+}
+
+/// Wat je altijd wilt houden, mag ook niet mee met de map waar het in zit.
+pub fn keep_kept(found: &mut Found, kept: &[String]) {
+    let path = normal(&found.path.to_string_lossy());
+    found.kept = kept.contains(&path);
+    if !found.kept
+        && let Some(near) = kept.iter().find(|k| within(k, &path) || within(&path, k))
+    {
+        (found.label, found.reasons, found.sure) = (Label::InUse, vec![reason("keptInside", near)], false);
+    }
+}
+
+/// Met eigen mappen kan iets er ook los in staan. Moet dat blijven, dan blijft de map eromheen ook.
+fn stay_whole(found: &mut [Found]) {
+    let fixed: Vec<String> = found.iter().filter(|f| matches!(f.label, Label::InUse | Label::Protected)).map(|f| normal(&f.path.to_string_lossy())).collect();
+    for f in found.iter_mut().filter(|f| matches!(f.label, Label::Leftover | Label::Doubt)) {
+        let path = normal(&f.path.to_string_lossy());
+        if let Some(inside) = fixed.iter().find(|p| within(p, &path)) {
+            (f.label, f.reasons, f.sure) = (Label::InUse, vec![reason("holdsOther", inside)], false);
+        }
+    }
 }
 
 pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl Fn(usize, usize) + Sync) -> Report {
@@ -287,7 +355,7 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
             scope.spawn(|| {
                 while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut result = look(candidate, &facts);
-                    result.kept = kept.contains(&normal(&candidate.path.to_string_lossy()));
+                    keep_kept(&mut result, kept);
                     found.lock().unwrap().push(result);
                     progress(done.fetch_add(1, Ordering::Relaxed) + 1, candidates.len());
                 }
@@ -295,6 +363,7 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
         }
     });
     let mut found = found.into_inner().unwrap();
+    stay_whole(&mut found);
     // Een lege cache is al schoon.
     found.retain(|f| f.area != Area::Cache || f.files != Some(0));
     // Snelkoppelingen die het doen, hoeven niet in beeld.
@@ -376,5 +445,133 @@ mod tests {
             }
         }
         println!("\n== Spook {:#?}\nmislukt {:?}\n{:?}", report.ghosts, report.failed, start.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod hard_cases {
+    use super::*;
+    use crate::facts::Trace;
+    use std::os::windows::fs::FileTimesExt;
+
+    fn sandbox(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("cleanup-attack-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn old(root: &Path, file: &str) {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "nep").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(400 * 86_400);
+        fs::File::options().write(true).open(&file).unwrap().set_times(fs::FileTimes::new().set_modified(old).set_created(old)).unwrap();
+    }
+
+    fn dead(path: &str) -> Facts {
+        Facts { traces: vec![Trace { name: String::new(), path: normal(path), alive: false }], ..Default::default() }
+    }
+
+    fn see(area: Area, root: &Path, name: &str, facts: &Facts) -> Found {
+        look(&Candidate { area, root: root.into(), label: name.into(), path: root.join(name) }, facts)
+    }
+
+    #[test]
+    fn wallets_chats_and_backups_never_go_with_one_click() {
+        let root = sandbox("geheim");
+        let cases = [
+            ("Exodus", r"exodus.wallet\seed.seco"),
+            ("Signal", r"sql\db.sqlite"),
+            ("Telegram Desktop", r"tdata\key_datas"),
+            ("Authy Desktop", r"Local Storage\leveldb\000003.log"),
+            ("iMazing", r"Backup\00008030\Manifest.db"),
+            ("Obsidian Vault", r"dagboek\2024.md"),
+            ("PhotoTool", r"Pictures\vakantie.jpg"),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|(name, file)| {
+                old(&root.join(name), file);
+                let found = see(Area::Roaming, &root, name, &dead(&format!(r"C:\Program Files\{name}\{name}.exe")));
+                (found.label == Label::Leftover).then(|| format!("{name}\\{file}: Leftover, sure={}", found.sure))
+            })
+            .collect();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn your_own_folder_with_photos_is_not_a_leftover_because_a_tool_in_it_is_gone() {
+        let root = sandbox("eigen");
+        for i in 0..20 {
+            old(&root.join("Familie"), &format!("foto{i}.jpg"));
+        }
+        old(&root.join("Familie"), "brief.txt");
+        let facts = dead(&root.join(r"Familie\hulpje\convert.exe").to_string_lossy());
+        let found = see(Area::Custom, &root, "Familie", &facts);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.label, Label::Doubt, "{:?}", found.reasons);
+    }
+
+    #[test]
+    fn an_empty_folder_made_just_now_is_not_sure() {
+        let root = sandbox("leeg");
+        fs::create_dir_all(root.join(r"Zqxnieuw\Plugins")).unwrap();
+        let found = see(Area::Local, &root, "Zqxnieuw", &Facts::default());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!found.sure, "{:?} {:?}", found.label, found.reasons);
+    }
+
+    /// Een verwijderde installer is geen bewijs, en van een schijf die er niet is weten we niets.
+    #[test]
+    fn a_deleted_installer_does_not_prove_that_a_portable_program_is_gone() {
+        let root = sandbox("installer");
+        old(&root.join("Blender"), "startup.dat");
+        let found = see(Area::Roaming, &root, "Blender", &dead(r"C:\Users\ik\Downloads\blender-4.0-setup.exe"));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!found.sure, "{:?} {:?}", found.label, found.reasons);
+    }
+
+    #[test]
+    fn a_file_that_is_only_online_gives_doubt() {
+        let root = sandbox("online");
+        old(&root.join("Zqx"), "a.bin");
+        std::process::Command::new("attrib").arg("+O").arg(root.join(r"Zqx\a.bin")).output().unwrap();
+        let offline = fs::metadata(root.join(r"Zqx\a.bin")).unwrap().file_attributes() & 0x1000 != 0;
+        let found = see(Area::Roaming, &root, "Zqx", &dead(r"C:\Program Files\Zqx\zqx.exe"));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(offline);
+        assert_eq!(found.label, Label::Doubt, "{:?}", found.reasons);
+    }
+
+    #[test]
+    fn a_folder_with_a_dot_at_the_end_is_really_opened() {
+        let root = sandbox("punt-eind");
+        old(&root.join("Zqx"), r"sub\a.bin");
+        let hidden = PathBuf::from(format!(r"\\?\{}\Zqx\sub.", root.display()));
+        fs::create_dir(&hidden).unwrap();
+        fs::write(hidden.join("id_rsa"), "nep").unwrap();
+        let contents = measure(&root.join("Zqx"));
+        fs::remove_dir_all(format!(r"\\?\{}", root.display())).unwrap();
+        assert!(contents.personal.is_some() || contents.unreadable > 0, "{contents:?}");
+    }
+
+    #[test]
+    fn what_you_always_keep_stays_with_its_parent() {
+        let make = |path: &str| Found { area: Area::Custom, root: r"C:\x".into(), name: "a".into(), path: path.into(), label: Label::Leftover, reasons: vec![], bytes: None, files: None, age: None, kept: false, sure: true, touched: None };
+        let kept = [r"c:\x\a\b".to_string()];
+        let see = |path: &str| {
+            let mut found = make(path);
+            keep_kept(&mut found, &kept);
+            (found.kept, found.label, found.sure)
+        };
+        assert_eq!(see(r"C:\x\a\B"), (true, Label::Leftover, true));
+        assert_eq!(see(r"C:\x\a"), (false, Label::InUse, false));
+        assert_eq!(see(r"C:\x\a\b\c"), (false, Label::InUse, false));
+        assert_eq!(see(r"C:\x\ab"), (false, Label::Leftover, true));
+        // Ook iets beschermds in een map houdt die map tegen.
+        let mut all = [make(r"C:\x\a"), Found { label: Label::Protected, ..make(r"C:\x\a\Downloads") }, make(r"C:\x\b")];
+        stay_whole(&mut all);
+        assert_eq!(all.map(|f| f.label), [Label::InUse, Label::Protected, Label::Leftover]);
     }
 }

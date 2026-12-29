@@ -64,12 +64,16 @@ pub struct Contents {
     /// Uitgepakte bestanden houden hun oude datum, dus alleen "gewijzigd" zegt niet genoeg.
     pub touched: Option<SystemTime>,
     pub personal: Option<String>,
+    /// Misschien van jou: foto's, databases, back-ups. Telt niet in Temp.
+    pub yours: Option<String>,
     /// Een game die hier zijn saves bewaart.
     pub game: Option<&'static str>,
     /// Aantal .exe-bestanden.
     pub programs: u64,
     pub unreadable: u64,
     pub links: u64,
+    /// Staat alleen in de cloud, zoals bij OneDrive. Weggooien haalt het daar ook weg.
+    pub online: u64,
 }
 
 /// Zo kort geleden gewijzigd: dan gebruikt iets de map misschien nog.
@@ -242,11 +246,9 @@ pub fn judge_temp(path: &str, facts: &Facts, contents: &Contents, before: System
     if reasons.is_empty() { (Label::Leftover, vec![reason("oldTemp", "")]) } else { (Label::Doubt, reasons) }
 }
 
-/// Zo lang moet een rest al stil liggen voor de snelle opruiming.
-const SURE_DAYS: u64 = 90;
-
 /// Mag dit mee met één klik, zonder dat je elke map bekijkt? Strenger dan "Leftover".
-pub fn sure(area: Area, label: Label, reasons: &[Reason], files: Option<u64>, age: Option<u64>) -> bool {
+/// Van een rest gaat alleen een lege map mee: of er in een onbekende map iets belangrijks zit, weten we nooit zeker.
+pub fn sure(area: Area, label: Label, files: Option<u64>) -> bool {
     if label != Label::Leftover {
         return false;
     }
@@ -254,10 +256,7 @@ pub fn sure(area: Area, label: Label, reasons: &[Reason], files: Option<u64>, ag
         Area::Temp | Area::Cache => true,
         // Hier kies je zelf.
         Area::Custom | Area::Home | Area::Shortcut | Area::SharedShortcut => false,
-        _ => {
-            let proof = reasons.iter().any(|r| ["goneProgram", "goneReference", "goneTrace"].contains(&r.kind));
-            files == Some(0) || (proof && age.is_some_and(|days| days >= SURE_DAYS))
-        }
+        _ => files == Some(0),
     }
 }
 
@@ -290,7 +289,7 @@ fn gone(folder: &Folder, facts: &Facts) -> Vec<Reason> {
             reasons.push(reason("goneReference", &r.target));
         }
     }
-    for t in facts.traces.iter().filter(|t| !t.alive) {
+    for t in facts.traces.iter().filter(|t| !t.alive && !installer(&t.path)) {
         if within(&t.path, &path) || exact(folder.name, &t.name) || parts(&t.path).any(|part| exact(folder.name, part)) {
             reasons.push(reason("goneTrace", &t.path));
         }
@@ -299,8 +298,10 @@ fn gone(folder: &Folder, facts: &Facts) -> Vec<Reason> {
     reasons
 }
 
-fn lived_here(path: &str, facts: &Facts) -> bool {
-    facts.references.iter().any(|r| !r.alive && within(&r.target, path)) || facts.traces.iter().any(|t| !t.alive && within(&t.path, path))
+/// Een weggegooid installatiebestand zegt niets over het programma zelf.
+fn installer(path: &str) -> bool {
+    let name = path.rsplit('\\').next().unwrap_or_default();
+    ["setup", "install", "unins", "update"].iter().any(|word| name.contains(word)) || [r"\downloads\", r"\temp\"].iter().any(|place| path.contains(place))
 }
 
 /// Twijfel om wat erin zit, of omdat we iets niet konden nagaan.
@@ -318,6 +319,9 @@ fn holds(facts: &Facts, contents: &Contents) -> Vec<Reason> {
     if contents.links > 0 {
         reasons.push(reason("links", contents.links.to_string()));
     }
+    if contents.online > 0 {
+        reasons.push(reason("online", contents.online.to_string()));
+    }
     if !facts.failed.is_empty() {
         reasons.push(reason("sourceFailed", facts.failed.join(", ")));
     }
@@ -327,10 +331,20 @@ fn holds(facts: &Facts, contents: &Contents) -> Vec<Reason> {
 /// Redenen om te twijfelen, nu we weten wat erin zit.
 fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
     let mut reasons = holds(facts, contents);
+    if let (None, Some(what)) = (&contents.personal, &contents.yours) {
+        reasons.push(reason("personal", what));
+    }
     let path = normal(folder.path);
     match contents.age {
         Some(days) if days < RECENT_DAYS => reasons.push(reason("recent", days.to_string())),
         None if contents.files > 0 => reasons.push(reason("noDate", "")),
+        // Een lege map kan van een installatie zijn die nog bezig is.
+        None => {
+            let days = contents.touched.map(|t| t.elapsed().map_or(0, |d| d.as_secs() / 86_400));
+            if let Some(days) = days.filter(|days| *days < RECENT_DAYS) {
+                reasons.push(reason("recent", days.to_string()));
+            }
+        }
         _ => {}
     }
     match folder.area {
@@ -338,8 +352,8 @@ fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
         Area::CommonFiles => reasons.push(reason("shared", "")),
         // Windows maakt deze map zelf aan.
         Area::LocalPrograms if folder.name.eq_ignore_ascii_case("Common") => reasons.push(reason("shared", "")),
-        // Alleen een programma dat in deze map zelf stond, is hier bewijs genoeg.
-        Area::Custom if !lived_here(&path, facts) => reasons.push(reason("ownFolder", "")),
+        // Hier staan ook je eigen spullen. Alleen jij weet of dit weg kan.
+        Area::Custom => reasons.push(reason("ownFolder", "")),
         Area::Home if contents.files > 0 => reasons.push(reason("homeFolder", "")),
         Area::LocalLow if contents.files > 0 => reasons.push(reason("gameData", "")),
         _ => {}
@@ -397,18 +411,15 @@ mod tests {
 
     #[test]
     fn only_sure_things_go_with_one_click() {
-        let proof = [reason("goneTrace", "x")];
-        let check = |area, label, reasons: &[Reason], files, age| sure(area, label, reasons, Some(files), age);
-        assert!(check(Area::Local, Label::Leftover, &proof, 5, Some(90)));
-        assert!(!check(Area::Local, Label::Leftover, &proof, 5, Some(89)));
-        assert!(!check(Area::Local, Label::Leftover, &proof, 5, None));
-        assert!(!check(Area::Local, Label::Leftover, &[], 5, Some(900)));
-        assert!(check(Area::Local, Label::Leftover, &[reason("empty", "")], 0, None));
-        assert!(!check(Area::Custom, Label::Leftover, &proof, 5, Some(900)));
-        assert!(check(Area::Temp, Label::Leftover, &[], 5, Some(1)));
+        assert!(sure(Area::Local, Label::Leftover, Some(0)));
+        assert!(!sure(Area::Local, Label::Leftover, Some(5)) && !sure(Area::Local, Label::Leftover, None));
+        assert!(sure(Area::Temp, Label::Leftover, Some(5)) && sure(Area::Cache, Label::Leftover, Some(5)));
+        for area in [Area::Custom, Area::Home, Area::Shortcut, Area::SharedShortcut] {
+            assert!(!sure(area, Label::Leftover, Some(0)));
+        }
         for label in [Label::Doubt, Label::InUse, Label::Protected] {
             for area in [Area::Local, Area::Temp, Area::Cache] {
-                assert!(!check(area, label, &proof, 0, Some(900)));
+                assert!(!sure(area, label, Some(0)));
             }
         }
     }
@@ -557,11 +568,11 @@ mod tests {
     #[test]
     fn your_own_folders_need_more_proof() {
         let mut facts = facts();
-        // Dezelfde naam als iets dat weg is, zegt hier te weinig. Leeg ook.
+        // Dezelfde naam als iets dat weg is, zegt hier te weinig. Leeg ook, en zelfs een verdwenen programma in die map.
         assert_eq!(check(Area::Custom, r"C:\Spullen\Steam", &facts, &old()).0, Label::Doubt);
         assert_eq!(check(Area::Custom, r"C:\Spullen\Leeg", &facts, &Contents::default()).0, Label::Doubt);
         facts.traces.push(trace(r"C:\Spullen\Oud spel\spel.exe", false));
-        assert_eq!(check(Area::Custom, r"C:\Spullen\Oud spel", &facts, &old()).0, Label::Leftover);
+        assert_eq!(check(Area::Custom, r"C:\Spullen\Oud spel", &facts, &old()).0, Label::Doubt);
         for name in ["Downloads", "Pictures", "Users", "$Recycle.Bin", "Windows", "Documents"] {
             assert_eq!(check(Area::Custom, &format!(r"G:\{name}"), &facts, &Contents::default()).0, Label::Protected, "{name}");
         }
@@ -578,7 +589,6 @@ mod tests {
         // Ook met bewijs dat het programma weg is: er kunnen wachtwoorden in staan.
         assert_eq!(home(".steam", &facts, &old()), (Label::Doubt, vec!["homeFolder", "goneTrace"]));
         assert_eq!(home(".leeg", &facts, &Contents::default()), (Label::Leftover, vec!["empty"]));
-        assert!(!sure(Area::Home, Label::Leftover, &[reason("empty", "")], Some(0), None));
         assert_eq!(home(".vscode", &facts, &old()).0, Label::Doubt);
         facts.programs.push(program("Microsoft Visual Studio Code (User)", "Microsoft Corporation", ""));
         assert_eq!(home(".vscode", &facts, &old()).0, Label::InUse);

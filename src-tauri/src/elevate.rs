@@ -8,7 +8,7 @@ use windows::{
         Foundation::{E_ABORT, HWND},
         System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         UI::Shell::{
-            FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_SILENT, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT,
+            FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT,
             FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
             SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
@@ -45,21 +45,27 @@ unsafe fn perform(job: &Job, owner: isize) -> Result<()> {
     unsafe {
         let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         let quiet = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI | FOF_SILENT | FOFX_SHOWELEVATIONPROMPT;
-        let recycle = if matches!(job, Job::Recycle(_)) { FOFX_RECYCLEONDELETE } else { FILEOPERATION_FLAGS(0) };
-        operation.SetOperationFlags(quiet | recycle)?;
+        let extra = match job {
+            Job::Recycle(_) => FOFX_RECYCLEONDELETE,
+            // Staat er tijdens de vraag van Windows ineens iets nieuws, dan komt dit ernaast en nooit eroverheen.
+            Job::Restore(_) => FOF_RENAMEONCOLLISION,
+            _ => FILEOPERATION_FLAGS(0),
+        };
+        operation.SetOperationFlags(quiet | extra)?;
         if owner != 0 {
             operation.SetOwnerWindow(HWND(owner as *mut _))?;
         }
         match job {
             Job::Recycle(paths) => {
-                let guard: IFileOperationProgressSink = OnlyRecycle.into();
+                let guard: IFileOperationProgressSink = Careful.into();
                 for path in paths {
                     operation.DeleteItem(&item(path.as_os_str())?, &guard)?;
                 }
             }
             Job::Restore(items) => {
+                let guard: IFileOperationProgressSink = Careful.into();
                 for (id, parent, name) in items {
-                    operation.MoveItem(&item(OsStr::new(id))?, &item(parent.as_os_str())?, &HSTRING::from(name), None)?;
+                    operation.MoveItem(&item(OsStr::new(id))?, &item(parent.as_os_str())?, &HSTRING::from(name), &guard)?;
                 }
             }
             #[cfg(test)]
@@ -78,9 +84,19 @@ unsafe fn item(path: &OsStr) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
 }
 
-/// Windows verwijdert iets definitief als het niet in de prullenbak kan. Dat houden we hier tegen.
+/// Windows verwijdert iets definitief als het niet in de prullenbak kan, en zet iets terug over een nieuwe map heen.
+/// Dat houden we hier allebei tegen.
 #[implement(IFileOperationProgressSink)]
-struct OnlyRecycle;
+struct Careful;
+
+unsafe fn file_path(item: &IShellItem) -> Result<String> {
+    unsafe {
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0.cast()));
+        path.map_err(|_| E_ABORT.into())
+    }
+}
 
 fn may_delete(flags: u32, path: &Path) -> bool {
     // Tussen onze controle en de toestemming zit tijd; een link is intussen dus niet te vertrouwen.
@@ -88,21 +104,19 @@ fn may_delete(flags: u32, path: &Path) -> bool {
 }
 
 #[allow(non_snake_case)]
-impl IFileOperationProgressSink_Impl for OnlyRecycle_Impl {
+impl IFileOperationProgressSink_Impl for Careful_Impl {
     fn PreDeleteItem(&self, flags: u32, item: Ref<IShellItem>) -> Result<()> {
-        let path = unsafe {
-            let name = item.ok()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = name.to_string();
-            CoTaskMemFree(Some(name.0.cast()));
-            path.map_err(|_| E_ABORT)?
-        };
+        let path = unsafe { file_path(item.ok()?)? };
         if may_delete(flags, Path::new(&path)) { Ok(()) } else { Err(E_ABORT.into()) }
     }
     fn StartOperations(&self) -> Result<()> { Ok(()) }
     fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
     fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) -> Result<()> {
+        let target = unsafe { Path::new(&file_path(folder.ok()?)?).join(name.to_string().map_err(|_| E_ABORT)?) };
+        if fs::symlink_metadata(target).is_ok() { Err(E_ABORT.into()) } else { Ok(()) }
+    }
     fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }

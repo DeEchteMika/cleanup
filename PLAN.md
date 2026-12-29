@@ -68,7 +68,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 
 - Niets is vooraf aangevinkt.
 - Definitief verwijderen kan alleen met "Empty Recycle Bin". De vraag laat apart zien wat niet van CleanUp komt, en dat kun je laten liggen. Nooit gaat er iets weg wat niet eerst in de vraag stond.
-- Quick clean neemt alleen mee wat Rust zelf zeker genoeg vindt (`judge::sure`): caches, oude Temp, lege mappen, en resten met bewijs die 90 dagen niet gewijzigd zijn. Nooit twijfel, nooit uit eigen mappen.
+- Quick clean neemt alleen mee wat Rust zelf zeker genoeg vindt (`judge::sure`): caches, oude Temp en lege mappen. Nooit een map met bestanden erin, nooit twijfel, nooit uit eigen mappen of van andere schijven.
 - Caches komen uit een vaste lijst met precieze plekken (`caches.rs`). Een map die toevallig Cache heet telt niet. Service Worker, IndexedDB en cookies blijven staan.
 - Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
 - Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
@@ -81,7 +81,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - De regels zitten in Rust en gelden altijd, wat het venster ook vraagt.
 - Hoofdmappen zoals AppData zelf kunnen nooit weg. Links naar andere mappen worden niet gevolgd.
 - De app krijgt nooit beheerdersrechten, en er is geen eigen hulpje: de app staat in een map die elk programma kan aanpassen. Mappen in Program Files en ProgramData verplaatst Windows zelf, met zijn eigen vraag (`elevate.rs`). Ze gaan nooit mee in Quick clean.
-- Windows zou iets definitief verwijderen als het niet in de prullenbak kan. `OnlyRecycle` houdt dat tegen, en ook een map die intussen een link is geworden.
+- Windows zou iets definitief verwijderen als het niet in de prullenbak kan. `Careful` houdt dat tegen, en ook een map die intussen een link is geworden.
 - Het register wordt niet aangepast. Microsoft ondersteunt het opschonen daarvan niet.
 - Het logboek wordt bijgewerkt voordat er iets verplaatst wordt. Lukt dat niet, dan gebeurt er niets.
 
@@ -100,5 +100,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.7: Overview en cirkel**: weggegooid per klik, terugzetten per groep; cirkel met de verdeling; openen gaat altijd goed, ook als er iets kapot is onthouden
 - [x] **v0.8: Program Files en ProgramData**: Windows verplaatst ze zelf en vraagt toestemming
 - [x] **v0.9: meer plekken**: andere vaste schijven (standaard uit), verborgen programmamappen in je gebruikersmap, dode snelkoppelingen. Niets hiervan gaat mee in Quick clean. Mappen met sleutels of gesprekken (`SECRET` in `judge.rs`) blijven altijd staan
+- [x] **v0.9.1: Drives**: één lijst met alle vaste schijven
+- [x] **v0.9.2: veiligheid**: twee agents hebben geprobeerd CleanUp kapot te krijgen; de gevallen staan als test in `mod hard_cases`
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

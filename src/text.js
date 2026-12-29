@@ -75,6 +75,9 @@ const REASONS = {
   links: (d) => `Holds ${count(d, "link")} to another place.`,
   sourceFailed: () => "Not every check succeeded.",
   recent: (d) => `Changed recently: ${days(Number(d)).toLowerCase()}.`,
+  online: (d) => `${count(d, "file")} ${Number(d) === 1 ? "is" : "are"} only online, for example in OneDrive. Removing would take ${Number(d) === 1 ? "it" : "them"} away there too.`,
+  keptInside: (d) => `You chose to always keep ${d}.`,
+  holdsOther: (d) => `Holds something that must stay: ${d}`,
   noDate: () => "The last change can't be determined.",
   shared: () => "Shared by several programs.",
   gameData: () => "Games often keep their progress here.",
@@ -126,7 +129,8 @@ const PROBLEMS = {
   alreadyListed: () => "This folder is already in the list.",
   systemFolder: () => "This folder belongs to Windows, installed programs or another user, or holds keys and passwords. You can't add it.",
   tooBroad: () => "This folder is too broad: it holds Windows or your whole user folder. Pick a folder inside it.",
-  parentGone: () => "The folder this was in no longer exists.",
+  parentGone: () => "The folder this was in no longer exists, or is now a link to another place.",
+  tooLong: () => "The path is so long that CleanUp couldn't restore it from the Recycle Bin, so it stays.",
 };
 export const explain = (problem) => (problem?.kind ? (PROBLEMS[problem.kind] ?? REASONS[problem.kind] ?? (() => problem.kind))(problem.detail) : String(problem));
 export const folders = (n) => count(n, "folder");

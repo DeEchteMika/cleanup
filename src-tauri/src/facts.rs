@@ -5,18 +5,19 @@ use crate::{
     names::{normal, paths_in, within},
 };
 use serde::Serialize;
-use std::{collections::HashSet, fs, io, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command};
+use std::{collections::HashSet, fs, io, path::{Path, PathBuf}};
 use windows::{
     Win32::{
         Foundation::CloseHandle,
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ},
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            TaskScheduler::{ITaskFolder, ITaskService, TASK_ENUM_HIDDEN, TaskScheduler},
             Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
         UI::Shell::{IShellLinkW, SLGP_RAWPATH, SLR_NO_UI, SLR_NOSEARCH, SLR_NOUPDATE, ShellLink},
     },
-    core::{HSTRING, Interface, PWSTR},
+    core::{BSTR, HSTRING, Interface, PWSTR},
 };
 use winreg::{
     HKEY, RegKey,
@@ -102,9 +103,19 @@ fn in_windows(path: &str) -> bool {
 /// Alleen op de schijf van Windows bewijst een ontbrekend bestand iets. Bij andere schijven kan er
 /// niets, of juist een andere schijf, onder dezelfde letter hangen: dan is het None.
 fn alive(path: &str) -> Option<bool> {
+    let windows = |path: &str| path.starts_with(&variable("SystemDrive").to_lowercase());
     match Path::new(path).try_exists() {
         Ok(true) => Some(true),
-        Ok(false) => path.starts_with(&variable("SystemDrive").to_lowercase()).then_some(false),
+        Ok(false) if !windows(path) => {
+            // De hele schijf is er nu niet: dan kan het programma er nog gewoon op staan.
+            let drive = Path::new(path).ancestors().last();
+            drive.is_some_and(|d| !d.exists()).then_some(true)
+        }
+        Ok(false) => {
+            // Een map onderweg kan een link zijn naar een schijf die nu weg is.
+            let there = Path::new(path).ancestors().skip(1).find(|p| fs::symlink_metadata(p).is_ok())?;
+            fs::canonicalize(there).is_ok_and(|real| windows(&normal(&real.to_string_lossy()))).then_some(false)
+        }
         // Geen toegang betekent dat er waarschijnlijk iets staat.
         Err(_) => Some(true),
     }
@@ -119,7 +130,8 @@ fn full(path: String) -> String {
 }
 
 fn paths(text: &str) -> Vec<String> {
-    paths_in(&expand(text)).into_iter().map(full).collect()
+    let exists = |path: &str, file: bool| if file { Path::new(path).is_file() } else { Path::new(path).try_exists().unwrap_or(true) };
+    paths_in(&expand(text), &exists).into_iter().map(full).collect()
 }
 
 /// Een sleutel die niet bestaat is prima, een sleutel die we niet mogen lezen niet.
@@ -188,7 +200,11 @@ fn packages() -> io::Result<Vec<String>> {
 }
 
 fn refer(out: &mut Vec<Reference>, kind: &'static str, name: &str, value: &str) {
-    for target in paths(value) {
+    refer_to(out, kind, name, paths(value));
+}
+
+fn refer_to(out: &mut Vec<Reference>, kind: &'static str, name: &str, targets: Vec<String>) {
+    for target in targets {
         if let (false, Some(alive)) = (in_windows(&target), alive(&target)) {
             out.push(Reference { kind, name: name.to_string(), target, alive });
         }
@@ -264,15 +280,42 @@ fn search_path() -> io::Result<Vec<Reference>> {
     Ok(out)
 }
 
-fn tasks() -> io::Result<Vec<Reference>> {
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let tool = format!(r"{}\System32\schtasks.exe", variable("SystemRoot"));
-    let output = Command::new(tool).args(["/query", "/xml", "ONE"]).creation_flags(NO_WINDOW).output()?;
-    let xml = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !xml.contains("<Task ") {
-        return Err(io::Error::other("geen taken"));
+/// De beschrijving van elke taak, rechtstreeks van Windows.
+fn task_texts() -> io::Result<Vec<String>> {
+    unsafe fn walk(folder: &ITaskFolder, out: &mut Vec<String>) -> windows::core::Result<()> {
+        unsafe {
+            let tasks = folder.GetTasks(TASK_ENUM_HIDDEN.0)?;
+            for at in 1..=tasks.Count()? {
+                out.push(tasks.get_Item(&at.into())?.Xml()?.to_string());
+            }
+            let folders = folder.GetFolders(0)?;
+            for at in 1..=folders.Count()? {
+                // Een enkele map is alleen voor beheerders.
+                if let Ok(inside) = folders.get_Item(&at.into()) {
+                    let _ = walk(&inside, out);
+                }
+            }
+            Ok(())
+        }
     }
-    Ok(tasks_from(&xml))
+    let mut out = Vec::new();
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| {
+            let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            service.Connect(&Default::default(), &Default::default(), &Default::default(), &Default::default())?;
+            walk(&service.GetFolder(&BSTR::from("\\"))?, &mut out)
+        })();
+        if started.is_ok() {
+            CoUninitialize();
+        }
+        result.map_err(io::Error::other)?;
+    }
+    if out.is_empty() { Err(io::Error::other("geen taken")) } else { Ok(out) }
+}
+
+fn tasks() -> io::Result<Vec<Reference>> {
+    Ok(task_texts()?.iter().flat_map(|xml| tasks_from(xml)).collect())
 }
 
 fn tasks_from(xml: &str) -> Vec<Reference> {
@@ -366,7 +409,11 @@ fn shortcuts() -> io::Result<Vec<Reference>> {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let mut buffer = [0u16; 1024];
                 if link.GetPath(&mut buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).is_ok() {
-                    refer(&mut out, "shortcut", &name, &until_zero(&buffer));
+                    // Dit is al precies één pad, zonder argumenten.
+                    let target = normal(&expand(&until_zero(&buffer)));
+                    if target.as_bytes().get(1) == Some(&b':') {
+                        refer_to(&mut out, "shortcut", &name, vec![full(target)]);
+                    }
                 }
                 // Discord en andere apps starten via Update.exe; de rest staat in de argumenten.
                 let mut buffer = [0u16; 1024];
@@ -531,8 +578,104 @@ mod tests {
     fn only_the_windows_drive_proves_that_something_is_gone() {
         let system = variable("SystemDrive").to_lowercase();
         for drive in ('d'..='z').map(|d| format!("{d}:")).filter(|d| *d != system) {
-            assert_eq!(alive(&format!(r"{drive}\bestaat-echt-niet\x.exe")), None);
+            // Is de hele schijf er niet, dan kan het programma er nog op staan.
+            let missing = !Path::new(&format!(r"{drive}\")).exists();
+            assert_eq!(alive(&format!(r"{drive}\bestaat-echt-niet\x.exe")), missing.then_some(true));
         }
         assert_eq!(alive(&format!(r"{system}\bestaat-echt-niet\x.exe")), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod hard_cases {
+    use super::*;
+
+    fn sandbox(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("cleanup-attack-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_turkish_capital_i_does_not_make_a_living_program_dead() {
+        let root = sandbox("turks");
+        let exe = root.join("İbrahim").join("app.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "x").unwrap();
+        let found = paths(&format!("\"{}\"", exe.display()));
+        let states: Vec<_> = found.iter().map(|p| alive(p)).collect();
+        let is_ghost = ghost("\"x\"", &states);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((states, is_ghost), (vec![Some(true)], false), "{found:?}");
+    }
+
+    #[test]
+    fn a_junction_to_an_unplugged_drive_proves_nothing() {
+        let root = sandbox("losgekoppeld");
+        let link = root.join("Games");
+        let free = ('h'..='z').find(|d| !Path::new(&format!("{d}:\\")).exists()).unwrap();
+        // mklink weigert een doel dat er niet is; node niet.
+        let script = "require('fs').symlinkSync(process.argv[1], process.argv[2], 'junction')";
+        let made = std::process::Command::new("node").args(["-e", script]).arg(format!("{free}:\\Games")).arg(&link).output().unwrap();
+        println!("{:?} {:?}", fs::read_link(&link), Path::new(&link.join("x")).try_exists());
+        let state = alive(&normal(&link.join(r"Foo\foo.exe").to_string_lossy()));
+        let _ = fs::remove_dir(&link);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert_eq!(state, None);
+    }
+
+    /// Windows geeft de taken zelf, met alle letters. De tekst van schtasks.exe maakt van é iets anders.
+    #[test]
+    fn tasks_come_with_all_letters() {
+        let xml = task_texts().unwrap();
+        assert!(xml.len() > 20 && xml.iter().all(|x| x.contains("<Task ") && !x.contains('\u{fffd}')));
+        let root = sandbox("taak");
+        let exe = root.join("Café ő").join("app.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "x").unwrap();
+        let found = tasks_from(&format!("<Task ><Command>{}</Command>", exe.display()));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.iter().map(|r| r.alive).collect::<Vec<_>>(), [true], "{found:?}");
+    }
+
+    #[test]
+    fn a_shortcut_target_is_not_cut_at_an_extension_in_a_folder_name() {
+        let root = sandbox("punt");
+        let exe = root.join("Three.js Editor").join("editor.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "x").unwrap();
+        let mut out = Vec::new();
+        refer(&mut out, "shortcut", "Three", &exe.to_string_lossy());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(out[0].alive, "{out:?}");
+    }
+
+    #[test]
+    fn a_service_without_an_extension_is_alive() {
+        let root = sandbox("dienst");
+        let exe = root.join("foosvc.exe");
+        fs::write(&exe, "x").unwrap();
+        let mut out = Vec::new();
+        // Windows vult .exe zelf aan.
+        refer(&mut out, "service", "Foo", &format!("{} -k run", root.join("foosvc").display()));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(out.iter().all(|r| r.alive), "{out:?}");
+    }
+
+    /// Vreemde waarden uit het register mogen niets laten vastlopen.
+    #[test]
+    fn odd_values_do_not_panic() {
+        let pieces = ["C:\\", "\"", "%", "%%", "é", "İ", "日本", "\u{0}", ".exe", " ", "\\", "/", "~1", "C:", "\\\\?\\", ".", "%OS%", "=", "\u{301}", ",0", ":"];
+        let mut seed = 7u64;
+        for _ in 0..5_000 {
+            let text: String = (0..12).map(|_| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); pieces[(seed >> 33) as usize % pieces.len()] }).collect();
+            for path in paths_in(&expand(&text), &|p, _| p.len() % 3 == 0) {
+                within(&path, &normal(&text));
+                crate::names::same(&path, &text);
+                crate::names::exact(&text, &path);
+                crate::names::similar(&text, &path);
+            }
+        }
     }
 }

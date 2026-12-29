@@ -37,6 +37,9 @@ pub struct Entry {
     /// Alles wat je met één klik weggooide heeft hetzelfde nummer. Overview zet het zo bij elkaar.
     #[serde(default)]
     pub group: Option<i64>,
+    /// Waar de map waar hij in stond toen echt was. Is die nu een link, dan zetten we niets terug.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

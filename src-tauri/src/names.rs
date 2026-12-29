@@ -69,7 +69,8 @@ pub fn similar(folder: &str, name: &str) -> bool {
 
 /// Kleine letters, backslashes, zonder \\?\ en zonder schuine streep aan het eind.
 pub fn normal(path: &str) -> String {
-    let path = path.trim().trim_matches('"').replace('/', "\\").to_lowercase();
+    let path = path.trim().trim_matches('"').replace('/', "\\");
+    let path = lower(&path);
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     path.trim_end_matches('\\').to_string()
 }
@@ -79,10 +80,25 @@ pub fn within(path: &str, folder: &str) -> bool {
     path == folder || (path.starts_with(folder) && path.as_bytes().get(folder.len()) == Some(&b'\\'))
 }
 
-/// Alle volledige paden in een opdrachtregel, met of zonder aanhalingstekens.
-pub fn paths_in(text: &str) -> Vec<String> {
+/// Kleine letters zoals Windows ze ziet: één teken blijft één teken. De Turkse İ wordt anders twee tekens, en dan
+/// wijst het pad nergens meer heen.
+pub fn lower(text: &str) -> String {
+    let one = |c: char| {
+        let mut small = c.to_lowercase();
+        match (small.next(), small.next()) {
+            (Some(s), None) if s.to_uppercase().eq([c]) => s,
+            _ => c,
+        }
+    };
+    text.chars().map(one).collect()
+}
+
+/// Alle volledige paden in een opdrachtregel, met of zonder aanhalingstekens. Zonder aanhalingstekens is niet altijd te
+/// zien waar een pad ophoudt; `exists` (pad, moet het een bestand zijn?) helpt dan kiezen.
+pub fn paths_in(text: &str, exists: &dyn Fn(&str, bool) -> bool) -> Vec<String> {
     const ENDS: &[&str] = &[".exe", ".dll", ".sys", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".ico", ".msi", ".jar", ".lnk"];
     let chars: Vec<char> = text.chars().collect();
+    let part = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
     let mut found = Vec::new();
     let mut at = 0;
     while at + 2 < chars.len() {
@@ -95,19 +111,31 @@ pub fn paths_in(text: &str) -> Vec<String> {
             continue;
         }
         let quoted = at > 0 && chars[at - 1] == '"';
-        let mut end = at;
-        while end < chars.len() && chars[end] != '"' {
-            end += 1;
-            if quoted {
-                continue;
-            }
-            let so_far: String = chars[at..end].iter().collect::<String>().to_lowercase();
-            let boundary = chars.get(end).is_none_or(|c| !c.is_alphanumeric());
-            if boundary && ENDS.iter().any(|e| so_far.ends_with(e)) {
-                break;
-            }
+        let stop = (at..chars.len()).find(|&i| chars[i] == '"').unwrap_or(chars.len());
+        let whole = normal(&part(at, stop));
+        // Windows vult .exe zelf aan.
+        let program = |path: &str| Some(format!("{path}.exe")).filter(|p| exists(p, true));
+        if quoted {
+            found.push(if exists(&whole, false) { whole } else { program(&whole).unwrap_or(whole) });
+            at = stop.max(at + 1);
+            continue;
         }
-        found.push(normal(&chars[at..end].iter().collect::<String>()));
+        // Meestal houdt het op na .exe of iets dergelijks. In "Three.js Editor\editor.exe" dus pas bij de tweede.
+        let ends: Vec<usize> = (at + 4..=stop)
+            .filter(|&end| chars.get(end).is_none_or(|c| !c.is_alphanumeric()))
+            .filter(|&end| ENDS.iter().any(|e| end - at >= e.len() && part(end - e.len(), end).eq_ignore_ascii_case(e)))
+            .collect();
+        let known = ends.iter().find(|&&end| exists(&normal(&part(at, end)), false)).map(|&end| (end, normal(&part(at, end))));
+        let known = known.or_else(|| exists(&whole, false).then(|| (stop, whole.clone())));
+        let known = known.or_else(|| {
+            // "C:\map\dienst -k run"
+            (at..=stop).filter(|&end| end == stop || chars[end] == ' ').find_map(|end| {
+                let path = normal(&part(at, end));
+                if exists(&path, true) { Some((end, path)) } else { program(&path).map(|p| (end, p)) }
+            })
+        });
+        let (end, path) = known.unwrap_or_else(|| ends.first().map_or((stop, whole), |&end| (end, normal(&part(at, end)))));
+        found.push(path);
         at = end.max(at + 1);
     }
     found
@@ -159,11 +187,12 @@ mod tests {
 
     #[test]
     fn paths_from_command_lines() {
-        assert_eq!(paths_in(r#""C:\Program Files\A b\x.exe" /svc"#), [r"c:\program files\a b\x.exe"]);
-        assert_eq!(paths_in(r"C:/Program Files/A b/x64.exe --updater y"), [r"c:\program files\a b\x64.exe"]);
-        assert_eq!(paths_in(r"\??\C:\Program Files\D\d.sys"), [r"c:\program files\d\d.sys"]);
-        assert_eq!(paths_in(r"rundll32.exe C:\X\y.dll,Run"), [r"c:\x\y.dll"]);
-        assert_eq!(paths_in(r#""C:\a.exe" -d "D:\data map\z""#), [r"c:\a.exe", r"d:\data map\z"]);
-        assert!(paths_in("cmd.exe /c start https://x.nl").is_empty());
+        let plain = |text: &str| paths_in(text, &|_, _| false);
+        assert_eq!(plain(r#""C:\Program Files\A b\x.exe" /svc"#), [r"c:\program files\a b\x.exe"]);
+        assert_eq!(plain(r"C:/Program Files/A b/x64.exe --updater y"), [r"c:\program files\a b\x64.exe"]);
+        assert_eq!(plain(r"\??\C:\Program Files\D\d.sys"), [r"c:\program files\d\d.sys"]);
+        assert_eq!(plain(r"rundll32.exe C:\X\y.dll,Run"), [r"c:\x\y.dll"]);
+        assert_eq!(plain(r#""C:\a.exe" -d "D:\data map\z""#), [r"c:\a.exe", r"d:\data map\z"]);
+        assert!(plain("cmd.exe /c start https://x.nl").is_empty());
     }
 }

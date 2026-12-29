@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.9.2 (2026-12-29)
+
+A safety update. CleanUp was tested hard with fake folders, and everything found is fixed.
+
+- Pressing Enter on the box in the Empty Recycle Bin question could empty the whole bin. Now only a click on the button itself counts
+- Only one question at a time, so your answer can never count for something else
+- What you always keep, or what is protected or in use, now also stops the folder around it from being removed
+- Restore always takes exactly what CleanUp removed, also when a program made the folder again or you removed it twice
+- Restoring never overwrites something new, and never follows a link to another place
+- Quick clean only takes caches, old temporary files and empty folders. Leftovers with files in them are up to you
+- Folders with photos, databases, wallets, chats or backups are "Not sure". So is everything on other drives and in your own folders
+- Programs are recognised better: with special letters in the name, on a drive that isn't connected, or in scheduled tasks
+- Files that are only online, for example in OneDrive, stay
+- Paths too long to restore, and folders that changed since the scan, stay in place
+
 ## v0.9.1 (2026-12-29)
 
 - All drives in your laptop are now in one list, with the Windows drive on top. Turn that one off to look only at another drive
