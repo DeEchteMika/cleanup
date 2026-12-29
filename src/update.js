@@ -14,7 +14,7 @@ let failure = null;
 function render() {
   $("#update").hidden = !found || hidden;
   if (found) {
-    const state = progress === null ? `Versie ${found.version} is er` : progress < 100 ? `Downloaden… ${progress}%` : "Installeren, CleanUp opent zo opnieuw…";
+    const state = progress === null ? `Version ${found.version} is available` : progress < 100 ? `Downloading… ${progress}%` : "Installing, CleanUp will reopen in a moment…";
     $("#update-text").textContent = failure ?? state;
     $("#update").title = found.notes ?? "";
   }
@@ -41,10 +41,10 @@ export async function initUpdates(explain, say) {
 
   $("#find-update").addEventListener("click", async () => {
     $("#find-update").disabled = true;
-    say("Zoeken naar updates…");
+    say("Looking for updates…");
     try {
       await find();
-      say(found ? `Versie ${found.version} is er.` : `CleanUp ${version} is de nieuwste versie.`);
+      say(found ? `Version ${found.version} is available.` : `CleanUp ${version} is the latest version.`);
     } catch (error) {
       say(explain(error));
     }

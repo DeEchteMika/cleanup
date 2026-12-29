@@ -46,7 +46,7 @@ pub struct Outcome {
 }
 
 /// Wat we zonder de map te openen al kunnen weigeren.
-fn may(found: &Found, opened: bool) -> Result<(), Reason> {
+fn may(found: &Found, confirmed: bool) -> Result<(), Reason> {
     if found.kept {
         return Err(reason("kept", ""));
     }
@@ -55,8 +55,8 @@ fn may(found: &Found, opened: bool) -> Result<(), Reason> {
     }
     match found.label {
         Label::Leftover => Ok(()),
-        Label::Doubt if opened => Ok(()),
-        Label::Doubt => Err(reason("notOpened", "")),
+        Label::Doubt if confirmed => Ok(()),
+        Label::Doubt => Err(reason("notConfirmed", "")),
         Label::InUse | Label::Protected => Err(reason("notAllowed", "")),
     }
 }
@@ -165,8 +165,8 @@ fn find_in(bin: &[trash::TrashItem], path: &Path, since: i64) -> Option<String> 
 }
 
 /// Alle controles, van goedkoop naar duur, en dan pas de prullenbak in.
-fn one(found: &Found, root: &Path, opened: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
-    may(found, opened)?;
+fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
+    may(found, confirmed)?;
     let inside = if !found.name.contains('\\') { found.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { found.name.clone() };
     same_place(&found.path, &inside, root)?;
     unchanged(found, &look_again(found, facts))?;
@@ -220,11 +220,11 @@ fn complete(folder: &Path, files: u64, bytes: u64) -> bool {
 pub fn to_bin(chosen: &[(Found, bool)], store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
     let facts = Facts::collect();
     let mut out = Vec::new();
-    for (done, (found, opened)) in chosen.iter().enumerate() {
+    for (done, (found, confirmed)) in chosen.iter().enumerate() {
         progress(done, chosen.len());
         // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
         let root = if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
-        let result = root.and_then(|root| one(found, &root, *opened, &facts, store));
+        let result = root.and_then(|root| one(found, &root, *confirmed, &facts, store));
         out.push(Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), refused: result.err() });
     }
     out
@@ -317,10 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn only_leftovers_and_opened_doubts() {
+    fn only_leftovers_and_confirmed_doubts() {
         let path = Path::new(r"C:\x\y");
         assert_eq!(kind(may(&found(Area::Local, path, Label::Leftover), false)), "ok");
-        assert_eq!(kind(may(&found(Area::Local, path, Label::Doubt), false)), "notOpened");
+        assert_eq!(kind(may(&found(Area::Local, path, Label::Doubt), false)), "notConfirmed");
         assert_eq!(kind(may(&found(Area::Local, path, Label::Doubt), true)), "ok");
         for label in [Label::InUse, Label::Protected] {
             assert_eq!(kind(may(&found(Area::Local, path, label), true)), "notAllowed");
@@ -418,7 +418,7 @@ mod tests {
 
         let start = Found { ..found(Area::Local, &folder, Label::Doubt) };
         let start = look_again(&start, &Facts::default());
-        assert_eq!(kind(one(&start, &root, false, &Facts::default(), &store)), "notOpened");
+        assert_eq!(kind(one(&start, &root, false, &Facts::default(), &store)), "notConfirmed");
         assert!(folder.exists());
         assert_eq!(kind(one(&start, &root, true, &Facts::default(), &store)), "ok");
         assert!(!folder.exists());

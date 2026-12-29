@@ -6,7 +6,7 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
 };
 
-const THEMES: [(&str, &str); 3] = [("", "Zoals Windows"), ("light", "Licht"), ("dark", "Donker")];
+const THEMES: [(&str, &str); 3] = [("", "Same as Windows"), ("light", "Light"), ("dark", "Dark")];
 
 pub fn add(app: &AppHandle) -> tauri::Result<()> {
     // Na de tab staat de sneltoets. Het venster vangt die zelf op.
@@ -20,21 +20,21 @@ pub fn add(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &Submenu::with_items(app, "&Bestand", true, &[&item("scan", "&Scannen\tF5")?, &item("add", "Map &toevoegen…")?, &line()?, &item("quit", "&Afsluiten\tAlt+F4")?])?,
+            &Submenu::with_items(app, "&File", true, &[&item("scan", "&Scan\tF5")?, &item("add", "&Add folder…")?, &line()?, &item("quit", "E&xit\tAlt+F4")?])?,
             &Submenu::with_items(
                 app,
-                "&Map",
+                "F&older",
                 true,
                 &[
-                    &item("open", "Map t&onen\tEnter")?,
-                    &item("keep", "Altijd &houden aan/uit")?,
+                    &item("open", "&Show folder\tEnter")?,
+                    &item("keep", "Always &keep on/off")?,
                     &line()?,
-                    &item("clear", "&Niets kiezen\tEsc")?,
-                    &item("trash", "Naar &prullenbak…\tDel")?,
+                    &item("clear", "&Clear selection\tEsc")?,
+                    &item("trash", "&Remove…\tDel")?,
                 ],
             )?,
-            &Submenu::with_items(app, "Beel&d", true, &[&themes[0], &themes[1], &themes[2], &line()?, &item("log", "&Logboek")?])?,
-            &Submenu::with_items(app, "&Help", true, &[&item("update", "Zoeken naar &updates")?, &item("about", "&Over CleanUp")?])?,
+            &Submenu::with_items(app, "&View", true, &[&themes[0], &themes[1], &themes[2], &line()?, &item("log", "&Log")?])?,
+            &Submenu::with_items(app, "&Help", true, &[&item("update", "Check for &updates")?, &item("about", "&About CleanUp")?])?,
         ],
     )?;
     app.set_menu(menu)?;

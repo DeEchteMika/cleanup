@@ -97,3 +97,4 @@ dialog p, #message-text { margin: 6px 14px 0; overflow-wrap: anywhere; }
 #confirm-list small { display: block; color: var(--muted); font-size: inherit; }
 #confirm-check { display: flex; align-items: center; gap: 7px; margin: 10px 14px 0; }
 .buttons { display: flex; justify-content: end; gap: 7px; margin-top: 14px; padding: 10px 14px; background: var(--face); }
+#confirm-list em { margin-left: 7px; padding: 0 5px; border: 1px solid light-dark(#c98a00, #b98a2b); background: var(--info); font-style: normal; }

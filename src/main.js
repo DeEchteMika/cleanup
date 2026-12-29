@@ -1,4 +1,4 @@
-import { AREAS, SOURCES, TABS, days, explain, folders, size } from "./text.js";
+import { AREAS, SOURCES, TABS, days, explain, folders, number, size } from "./text.js";
 import { initUpdates } from "./update.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -16,20 +16,19 @@ const MANY_FOLDERS = 20;
 const MANY_BYTES = 5e9;
 
 const STATES = {
-  started: "Onderbroken, kijk zelf of de map er nog staat",
-  restored: "Teruggezet",
-  failed: "Niet gelukt, de map is blijven staan",
+  started: "Interrupted, check if the folder is still there",
+  restored: "Restored",
+  failed: "Failed, the folder stayed in place",
 };
 
 let report = null;
 let log = [];
 let own = [];
-let tab = "leftover";
+let tab = "all";
 let selected = null; // pad van een map, of nummer in het logboek
 let working = false;
 const sorting = {}; // per tabblad: [kolom, aflopend]
 const chosen = new Set();
-const opened = new Set();
 
 /* ---------- Meldingen ---------- */
 
@@ -55,7 +54,7 @@ async function busy(text, job) {
   try {
     await job();
   } catch (error) {
-    say("Niet gelukt");
+    say("Failed");
     fail(error);
   } finally {
     working = false;
@@ -67,38 +66,46 @@ async function busy(text, job) {
 
 /* ---------- De tabel ---------- */
 
-const state = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In de prullenbak" : "Niet meer in de prullenbak gevonden");
-const moment = (at) => new Date(at * 1000).toLocaleString("nl-NL", { dateStyle: "short", timeStyle: "short" });
-const where = (f) => (f.area === "custom" ? f.root : AREAS[f.area]);
+const state = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recycle Bin" : "No longer found in the Recycle Bin");
+const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
+const group = (f) => (f.kept ? "kept" : f.label);
+const ORDER = Object.keys(TABS);
 
 // Titel, breedte, wat er staat, waarop je sorteert, en of het een getal is.
 const FOLDER = [
-  ["Naam", "24%", (f) => f.name, (f) => f.name.toLowerCase()],
-  ["Plek", "18%", where, (f) => where(f).toLowerCase()],
-  ["Grootte", "74px", (f) => (f.bytes === null ? "" : size(f.bytes)), (f) => f.bytes ?? -1, true],
-  ["Bestanden", "74px", (f) => f.files?.toLocaleString("nl-NL") ?? "", (f) => f.files ?? -1, true],
-  ["Gewijzigd", "134px", (f) => (f.age === null ? "" : days(f.age)), (f) => f.age ?? -1],
-  ["Reden", "", (f) => (f.reasons[0] ? explain(f.reasons[0]) : ""), (f) => (f.reasons[0] ? explain(f.reasons[0]) : "")],
+  ["Name", "24%", (f) => f.name, (f) => f.name.toLowerCase()],
+  ["Location", "18%", where, (f) => where(f).toLowerCase()],
+  ["Size", "74px", (f) => (f.bytes === null ? "" : size(f.bytes)), (f) => f.bytes ?? -1, true],
+  ["Files", "66px", (f) => (f.files === null ? "" : number(f.files)), (f) => f.files ?? -1, true],
+  ["Changed", "108px", (f) => (f.age === null ? "" : days(f.age)), (f) => f.age ?? -1],
+  ["Reason", "", (f) => (f.reasons[0] ? explain(f.reasons[0]) : ""), (f) => (f.reasons[0] ? explain(f.reasons[0]) : "")],
 ];
+// In All staan alle soorten door elkaar, dus daar hoort een kolom bij die zegt wat het is.
+const ALL = [FOLDER[0], ["Status", "92px", (f) => TABS[group(f)][0], (f) => ORDER.indexOf(group(f))], ...FOLDER.slice(1)];
 const GHOST = [
-  ["Naam", "35%", (g) => g.name, (g) => g.name.toLowerCase()],
-  ["Uitgever", "25%", (g) => g.publisher || "Onbekend", (g) => g.publisher.toLowerCase()],
-  ["Reden", "", (g) => (g.missing ? `Bestaat niet meer: ${g.missing}` : "Er is geen programma bij bekend."), (g) => g.missing ?? ""],
+  ["Name", "35%", (g) => g.name, (g) => g.name.toLowerCase()],
+  ["Publisher", "25%", (g) => g.publisher || "Unknown", (g) => g.publisher.toLowerCase()],
+  ["Reason", "", (g) => explain({ kind: "ghost", detail: g.missing }), (g) => g.missing ?? ""],
 ];
 const LOG = [
-  ["Wanneer", "120px", (e) => moment(e.at), (e) => e.at],
-  ["Naam", "22%", (e) => e.name, (e) => e.name.toLowerCase()],
-  ["Grootte", "74px", (e) => size(e.bytes), (e) => e.bytes, true],
-  ["Stand", "210px", state, state],
-  ["Stond in", "", (e) => e.path, (e) => e.path.toLowerCase()],
+  ["When", "138px", (e) => moment(e.at), (e) => e.at],
+  ["Name", "22%", (e) => e.name, (e) => e.name.toLowerCase()],
+  ["Size", "74px", (e) => size(e.bytes), (e) => e.bytes, true],
+  ["Status", "210px", state, state],
+  ["Was in", "", (e) => e.path, (e) => e.path.toLowerCase()],
 ];
-const columns = () => (tab === "log" ? LOG : tab === "ghosts" ? GHOST : FOLDER);
+const columns = () => (tab === "all" ? ALL : tab === "log" ? LOG : tab === "ghosts" ? GHOST : FOLDER);
 const key = (row) => row.path && row.id === undefined ? row.path : (row.id ?? row.name);
+
+/** Een spookvermelding als regel in All. Er hoort geen map bij. */
+const asRow = (g) => ({ name: g.name, path: `entry:${g.name}`, area: null, label: "ghosts", reasons: [{ kind: "ghost", detail: g.missing }], bytes: null, files: null, age: null, kept: false });
 
 function rowsOf(name) {
   if (name === "log") return log;
   if (!report) return [];
   if (name === "ghosts") return report.ghosts;
+  if (name === "all") return [...report.found, ...report.ghosts.map(asRow)].sort((a, b) => ORDER.indexOf(group(a)) - ORDER.indexOf(group(b)));
   if (name === "kept") return report.found.filter((f) => f.kept);
   return report.found.filter((f) => f.label === name && !f.kept);
 }
@@ -108,16 +115,15 @@ function sorted() {
   if (!sorting[tab]) return rows;
   const [column, down] = sorting[tab];
   const value = columns()[column][3];
-  const order = (a, b) => (typeof a === "string" ? a.localeCompare(b, "nl", { numeric: true }) : a - b);
+  const order = (a, b) => (typeof a === "string" ? a.localeCompare(b, "en", { numeric: true }) : a - b);
   return rows.sort((a, b) => order(value(a), value(b)) * (down ? -1 : 1));
 }
 
 /** Waarom een map niet aangevinkt kan worden, of null als het mag. */
 function blocked(f) {
   if (f.kept) return { kind: "kept" };
-  if (f.label === "inUse" || f.label === "protected") return { kind: "notAllowed" };
+  if (["inUse", "protected", "ghosts"].includes(f.label)) return { kind: "notAllowed" };
   if (!f.can_trash) return { kind: "needsAdmin" };
-  if (f.label === "doubt" && !opened.has(f.path)) return { kind: "notOpened" };
   return null;
 }
 
@@ -127,7 +133,7 @@ const current = () => rowsOf(tab).find((row) => key(row) === selected);
 function box(f) {
   const why = blocked(f);
   const input = el("input", { type: "checkbox", checked: chosen.has(f.path), tabIndex: -1, title: why ? explain(why) : "" });
-  input.setAttribute("aria-label", `${f.name} kiezen`);
+  input.setAttribute("aria-label", `Select ${f.name}`);
   if (why) input.setAttribute("aria-disabled", "true");
   input.addEventListener("click", (event) => {
     if (why) event.preventDefault();
@@ -180,14 +186,14 @@ function show() {
     return head;
   });
   if (isFolder()) {
-    const head = el("th", { title: "Kiezen" });
+    const head = el("th", { title: "Select" });
     head.style.width = "26px";
     heads.unshift(head);
   }
   $("thead tr").replaceChildren(...heads);
   const rows = sorted();
   $("tbody").replaceChildren(...rows.map(tableRow));
-  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "Je hebt nog niets weggegooid." : report ? "Hier staat niets in." : "Kies links waar CleanUp moet zoeken en klik op Scannen.";
+  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "You haven't removed anything yet." : report ? "Nothing here." : "Choose on the left where CleanUp should look, then click Scan.";
   if (!current()) selected = null;
   mark();
   totals();
@@ -228,9 +234,9 @@ function details() {
     return $("#details").replaceChildren(el("h2", { textContent: TABS[tab][0] }), el("p", { textContent: about }));
   }
   if (tab === "log") {
-    const parts = [el("h2", { textContent: row.name }), el("p", { textContent: `${state(row)}. Weggegooid op ${moment(row.at)}.` }), muted(row.path), list(row.why)];
+    const parts = [el("h2", { textContent: row.name }), el("p", { textContent: `${state(row)}. Removed on ${moment(row.at)}.` }), muted(row.path), list(row.why)];
     if (row.can_restore) {
-      const button = el("button", { type: "button", id: "restore", textContent: "Terugzetten" });
+      const button = el("button", { type: "button", id: "restore", textContent: "Restore" });
       button.addEventListener("click", () => restore(row));
       parts.splice(2, 0, el("p", {}, button));
     }
@@ -244,9 +250,9 @@ function details() {
 function buttons() {
   const row = isFolder() ? current() : null;
   $("#scan").disabled = $("#add").disabled = $("#to-log").disabled = working;
-  $("#open").disabled = working || !row;
+  $("#open").disabled = working || !row || row.label === "ghosts";
   $("#keep").disabled = working || !row || !["leftover", "doubt"].includes(row.label);
-  $("#keep span").textContent = row?.kept ? "Niet meer houden" : "Altijd houden";
+  $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
   $("#trash").disabled = working || !chosen.size;
 }
 
@@ -255,7 +261,7 @@ const picked = () => report?.found.filter((f) => chosen.has(f.path)) ?? [];
 
 function totals() {
   const rows = picked();
-  $("#chosen").textContent = rows.length ? `${folders(rows.length)} gekozen, ${size(total(rows))}` : "Niets gekozen";
+  $("#chosen").textContent = rows.length ? `${folders(rows.length)} selected, ${size(total(rows))}` : "Nothing selected";
   buttons();
 }
 
@@ -263,11 +269,8 @@ function totals() {
 
 async function openFolder() {
   const row = isFolder() && current();
-  if (!row || working) return;
+  if (!row || $("#open").disabled) return;
   await invoke("open_folder", { path: row.path });
-  opened.add(row.path);
-  if (row.label === "doubt" && !blocked(row)) say(`${row.name} is bekeken. Je kunt hem nu aanvinken.`);
-  show();
 }
 
 async function keep() {
@@ -276,35 +279,37 @@ async function keep() {
   await invoke("set_kept", { path: row.path, keep: !row.kept });
   row.kept = !row.kept;
   chosen.delete(row.path);
-  say(row.kept ? `${row.name} blijft altijd staan.` : `${row.name} staat niet meer bij Altijd houden.`);
+  say(row.kept ? `${row.name} will always be kept.` : `${row.name} is no longer on the Always keep list.`);
   show();
 }
 
-/** Vraagt om bevestiging. Bij twijfel of veel mappen moet je ook een vinkje zetten. */
+/** Vraagt of je het zeker weet, met de redenen erbij. Twijfelgevallen staan bovenaan. */
 function confirmed(rows) {
   const dialog = $("#confirm");
-  const doubt = rows.some((f) => f.label === "doubt");
-  const check = doubt || rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
+  const doubts = rows.filter((f) => f.label === "doubt");
+  const many = rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
   const one = rows.length === 1;
-  $("#confirm-title").textContent = one ? `${rows[0].name} naar de prullenbak?` : `${folders(rows.length)} naar de prullenbak?`;
-  $("#confirm-text").textContent = `${one ? "" : "Samen "}${size(total(rows))}. Terugzetten kan zolang ${one ? "de map" : "ze"} in de prullenbak ${one ? "staat" : "staan"}.`;
+  $("#confirm-title").textContent = doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${folders(rows.length)} to the Recycle Bin?`;
+  const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${folders(rows.length)}. See why below. `;
+  $("#confirm-text").textContent = `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.`;
   $("#confirm-list").replaceChildren(
-    ...rows.map((f) => {
-      const warnings = f.reasons.filter((r) => f.label === "doubt" || r.kind === "executables").map(explain);
-      return el("li", {}, el("b", { textContent: f.name }), ` ${where(f)}, ${size(f.bytes)}`, ...warnings.map((w) => el("small", { textContent: w })));
+    ...[...doubts, ...rows.filter((f) => f.label !== "doubt")].map((f) => {
+      const reasons = f.reasons.filter((r) => f.label === "doubt" || r.kind === "executables").map(explain);
+      return el("li", {}, el("b", { textContent: f.name }), ` ${where(f)}, ${size(f.bytes)}`, ...(f.label === "doubt" ? [el("em", { textContent: "Not sure" })] : []), ...reasons.map((r) => el("small", { textContent: r })));
     }),
   );
+  $("#confirm-list").scrollTop = 0;
   const input = $("#confirm-check input");
-  $("#confirm-check").hidden = !check;
-  $("#confirm-check span").textContent = doubt ? "Ik heb gekeken en heb hier niets meer uit nodig" : "Ik heb de hele lijst bekeken";
+  $("#confirm-check").hidden = !many;
+  $("#confirm-check span").textContent = "I have checked the whole list";
   input.checked = false;
-  $("#confirm-yes").disabled = check;
+  $("#confirm-yes").disabled = many;
   input.onchange = () => ($("#confirm-yes").disabled = !input.checked);
   dialog.returnValue = "no";
   dialog.showModal();
   $("#confirm-no").focus();
-  // `yes` alleen als het ook echt bevestigd is; Rust weigert twijfel en grote aantallen zonder vinkje.
-  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes" && { reviewed: input.checked }), { once: true }));
+  // Rust weigert twijfel en grote aantallen als `reviewed` niet klopt.
+  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes" && { reviewed: doubts.length > 0 || input.checked }), { once: true }));
 }
 
 async function trash() {
@@ -312,19 +317,19 @@ async function trash() {
   if (working || !rows.length) return;
   const answer = await confirmed(rows);
   if (!answer) return;
-  await busy("Alles nog een keer controleren…", async () => {
+  await busy("Checking everything once more…", async () => {
     const outcomes = await invoke("trash_folders", { paths: rows.map((f) => f.path), reviewed: answer.reviewed });
     const gone = outcomes.filter((o) => !o.refused);
     const stayed = outcomes.filter((o) => o.refused);
     report.found = report.found.filter((f) => !gone.some((o) => f.path === o.path || f.path.startsWith(`${o.path}\\`)));
     chosen.clear();
     show();
-    const text = gone.length ? `${folders(gone.length)} naar de prullenbak, samen ${size(total(gone))}.` : "Er is niets weggegooid.";
+    const text = gone.length ? `${folders(gone.length)} moved to the Recycle Bin, ${size(total(gone))}.` : "Nothing was removed.";
     say(text);
     if (stayed.length) {
       message(
         text,
-        el("p", { textContent: `${folders(stayed.length)} ${stayed.length === 1 ? "is" : "zijn"} blijven staan:` }),
+        el("p", { textContent: `${folders(stayed.length)} stayed in place:` }),
         el("ul", {}, ...stayed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))),
       );
     }
@@ -332,10 +337,10 @@ async function trash() {
 }
 
 const restore = (entry) =>
-  busy("Terugzetten…", async () => {
+  busy("Restoring…", async () => {
     try {
       await invoke("restore", { id: entry.id });
-      say(`${entry.name} staat weer op zijn oude plek. Scan opnieuw om hem in de lijst te zien.`);
+      say(`${entry.name} is back in its old place. Scan again to see it in the list.`);
     } finally {
       log = await invoke("get_log");
       show();
@@ -351,8 +356,8 @@ function showOwn(off = ticks().filter((b) => !b.checked).map((b) => b.value)) {
   $("#own").replaceChildren(
     ...own.map((path) => {
       const input = el("input", { type: "checkbox", value: path, checked: !off.includes(path) });
-      const remove = el("button", { type: "button", textContent: "×", title: "Uit deze lijst halen. De map zelf blijft staan." });
-      remove.setAttribute("aria-label", `${path} uit de lijst halen`);
+      const remove = el("button", { type: "button", textContent: "×", title: "Remove from this list. The folder itself stays." });
+      remove.setAttribute("aria-label", `Remove ${path} from the list`);
       remove.addEventListener("click", async () => {
         try {
           await invoke("forget_folder", { path });
@@ -374,7 +379,7 @@ async function addFolder() {
   if (!path) return;
   own.push(path);
   showOwn();
-  say(`${path} is toegevoegd. Klik op Scannen.`);
+  say(`${path} was added. Click Scan.`);
 }
 
 function scan() {
@@ -382,19 +387,18 @@ function scan() {
   const on = ticks().filter((b) => b.checked).map((b) => b.value);
   const areas = on.filter((value) => value in AREAS);
   const mine = on.filter((value) => own.includes(value));
-  if (!on.length) return message("Kies links minstens één plek om te zoeken.");
-  busy("Kijken welke programma's er zijn…", async () => {
+  if (!on.length) return message("Choose at least one place to look on the left.");
+  busy("Looking at which programs there are…", async () => {
     report = null;
     selected = null;
     chosen.clear();
-    opened.clear();
-    tab = "leftover";
+    tab = "all";
     show();
     report = await invoke("start_scan", { areas, folders: mine });
     show();
-    say(`Klaar. ${folders(report.found.length)} bekeken.`);
+    say(`Done. Looked at ${folders(report.found.length)}.`);
     if (report.failed.length) {
-      message("Niet alles kon gecontroleerd worden", el("p", { textContent: `Dit lukte niet: ${report.failed.map((f) => SOURCES[f] ?? f).join(", ")}. De lijst kan dus onvolledig zijn.` }));
+      message("Not everything could be checked", el("p", { textContent: `This failed: ${report.failed.map((f) => SOURCES[f] ?? f).join(", ")}. The list may be incomplete.` }));
     }
   });
 }
@@ -414,7 +418,7 @@ const ACTIONS = {
     show();
   }),
   update: () => $("#find-update").click(),
-  about: () => message($("#version").textContent, el("p", { textContent: "Zoekt resten van verwijderde programma's. Jij kiest wat weg mag, en alles gaat naar de prullenbak." }), el("p", { textContent: "Plekken van gamesaves: Ludusavi Manifest (MIT)." })),
+  about: () => message($("#version").textContent, el("p", { textContent: "Finds leftovers of uninstalled programs. You choose what goes, and everything goes to the Recycle Bin." }), el("p", { textContent: "Locations of saved games: Ludusavi Manifest (MIT)." })),
 };
 for (const id of ["scan", "add", "open", "keep", "trash"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
 $("#to-log").addEventListener("click", ACTIONS.log);
@@ -478,13 +482,13 @@ listen("progress", ({ payload: [done, all] }) => {
   if (!working || done < ($("#bar").hasAttribute("value") ? $("#bar").value : 0)) return;
   $("#bar").max = all;
   $("#bar").value = done;
-  say(`Mappen bekijken: ${done} van ${all}`);
+  say(`Looking at folders: ${done} of ${all}`);
 });
-listen("wait", () => say("Nog even: CleanUp verplaatst nu iets. Daarna kun je het venster sluiten."));
+listen("wait", () => say("One moment: CleanUp is moving something. You can close the window after that."));
 listen("trashing", ({ payload: [done, all] }) => {
   $("#bar").max = all;
   $("#bar").value = done;
-  say(`Controleren en naar de prullenbak: ${done + 1} van ${all}`);
+  say(`Checking and moving to the Recycle Bin: ${done + 1} of ${all}`);
 });
 
 let off = [];
@@ -494,7 +498,7 @@ try {
   // Dan staat gewoon alles aan.
 }
 for (const input of ticks()) input.checked = !off.includes(input.value);
-say("Klaar om te scannen");
+say("Ready to scan");
 show();
 invoke("get_folders").then((list) => {
   own = list;

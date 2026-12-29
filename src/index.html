@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="nl">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -18,28 +18,28 @@
       <symbol id="i-update" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.500" fill="#2f9a4a" stroke="#1c6a30" /><path d="M12 6v8M8.300 10.800 12 14.500l3.700-3.700M8 17.500h8" fill="none" stroke="#fff" stroke-width="2" /></symbol>
     </svg>
 
-    <div id="toolbar" role="toolbar" aria-label="Acties">
-      <button type="button" id="scan"><svg><use href="#i-scan" /></svg>Scannen</button>
-      <button type="button" id="add"><svg><use href="#i-add" /></svg>Map toevoegen</button>
+    <div id="toolbar" role="toolbar" aria-label="Actions">
+      <button type="button" id="scan"><svg><use href="#i-scan" /></svg>Scan</button>
+      <button type="button" id="add"><svg><use href="#i-add" /></svg>Add folder</button>
       <hr />
-      <button type="button" id="open" disabled><svg><use href="#i-open" /></svg>Map tonen</button>
-      <button type="button" id="keep" disabled><svg><use href="#i-keep" /></svg><span>Altijd houden</span></button>
-      <button type="button" id="trash" disabled><svg><use href="#i-trash" /></svg>Naar prullenbak</button>
+      <button type="button" id="open" disabled><svg><use href="#i-open" /></svg>Show folder</button>
+      <button type="button" id="keep" disabled><svg><use href="#i-keep" /></svg><span>Always keep</span></button>
+      <button type="button" id="trash" disabled><svg><use href="#i-trash" /></svg>Remove</button>
       <hr />
-      <button type="button" id="to-log"><svg><use href="#i-log" /></svg>Logboek</button>
+      <button type="button" id="to-log"><svg><use href="#i-log" /></svg>Log</button>
       <button type="button" id="find-update"><svg><use href="#i-update" /></svg>Updates</button>
     </div>
 
     <div id="update" role="status" hidden>
       <span id="update-text"></span>
-      <button type="button" id="update-now">Nu bijwerken</button>
+      <button type="button" id="update-now">Update now</button>
       <button type="button" id="update-later">Later</button>
     </div>
 
     <div id="body">
-      <form id="places" aria-label="Waar zoeken?">
+      <form id="places" aria-label="Where to look">
         <fieldset>
-          <legend>Waar zoeken?</legend>
+          <legend>Where to look</legend>
           <label><input type="checkbox" value="roaming" checked />AppData\Roaming</label>
           <label><input type="checkbox" value="local" checked />AppData\Local</label>
           <label><input type="checkbox" value="localPrograms" checked />AppData\Local\Programs</label>
@@ -50,14 +50,14 @@
           <label><input type="checkbox" value="commonFiles" checked />Common Files</label>
         </fieldset>
         <fieldset>
-          <legend>Eigen mappen</legend>
+          <legend>Your folders</legend>
           <div id="own"></div>
-          <p id="own-none">Nog geen. Kies Map toevoegen; CleanUp kijkt dan naar de mappen die daarin staan.</p>
+          <p id="own-none">None yet. Choose Add folder, and CleanUp will look at the folders inside it.</p>
         </fieldset>
       </form>
 
       <main>
-        <div id="tabs" role="tablist" aria-label="Uitslag"></div>
+        <div id="tabs" role="tablist" aria-label="Results"></div>
         <div id="list">
           <table>
             <thead><tr></tr></thead>
@@ -65,13 +65,13 @@
           </table>
           <p id="nothing"></p>
         </div>
-        <section id="details" aria-label="Uitleg" aria-live="polite"></section>
+        <section id="details" aria-label="Details" aria-live="polite"></section>
       </main>
     </div>
 
     <footer>
       <span id="status" role="status"></span>
-      <progress id="bar" aria-label="Voortgang" hidden></progress>
+      <progress id="bar" aria-label="Progress" hidden></progress>
       <span id="chosen"></span>
       <span id="version"></span>
     </footer>
@@ -83,8 +83,8 @@
         <ul id="confirm-list"></ul>
         <label id="confirm-check" hidden><input type="checkbox" /><span></span></label>
         <div class="buttons">
-          <button value="yes" id="confirm-yes">Naar prullenbak</button>
-          <button value="no" id="confirm-no">Annuleren</button>
+          <button value="yes" id="confirm-yes">Move to Recycle Bin</button>
+          <button value="no" id="confirm-no">Cancel</button>
         </div>
       </form>
     </dialog>

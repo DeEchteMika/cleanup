@@ -69,7 +69,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
 - Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
 - Vlak voor het weggooien worden alle controles opnieuw gedaan. Is er iets veranderd of in gebruik, dan blijft de map staan.
-- Twijfel kan alleen nadat je de map bekeken hebt, en met een extra bevestiging.
+- Twijfel kan alleen na een vraag "Are you sure?" met de redenen erbij.
 - In mappen die je zelf toevoegt is alles twijfel, tenzij er een programma in stond dat nu weg is. Te ruime keuzes en mappen van Windows worden geweigerd.
 - Boven 20 mappen of 5 GB vraagt de app een extra bevestiging.
 - De regels zitten in Rust en gelden altijd, wat het venster ook vraagt.
@@ -83,6 +83,8 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.1: alleen kijken**
 - [x] **v0.2: veilig opruimen**: prullenbak, logboek met terugzetten, altijd houden, gamelijst, updateknop
 - [x] **v0.3: Windows-look**: menubalk, tabel, vakjes met reden, zelf mappen kiezen, licht/donker
-- [ ] **v0.4: meer rechten en plekken**: beheerdersrechten voor alleen het weggooien uit Program Files en ProgramData, Temp-map opruimen (alles van voor de laatste keer opstarten, behalve wat in gebruik is of persoonlijk lijkt), andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
-- [ ] **Later**: groeperen per programma, zoeken, in een map kijken, Engels, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
+- [x] **v0.4: Engels**: de hele app in het Engels, tabblad All, een vraag met de reden bij twijfel
+- [ ] **Nieuw icoon**: een paar voorbeelden naast elkaar, ook in taakbalkformaat; de gebruiker kiest
+- [ ] **v0.5: meer rechten en plekken**: beheerdersrechten voor alleen het weggooien uit Program Files en ProgramData, Temp-map opruimen (alles van voor de laatste keer opstarten, behalve wat in gebruik is of persoonlijk lijkt), andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
+- [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

@@ -13,21 +13,14 @@ use judge::{Area, Label, Reason, reason};
 use names::normal;
 use remove::{Logged, MANY_BYTES, MANY_FOLDERS, Outcome};
 use scan::{Found, Report};
-use std::{collections::HashSet, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{path::PathBuf, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
 use store::Store;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// De laatste uitslag. Het venster kan alleen iets doen met mappen die hierin staan.
-#[derive(Default)]
-struct Last {
-    report: Report,
-    /// Mappen die je bekeken hebt. Bij twijfel is dat verplicht voor je iets kunt weggooien.
-    opened: HashSet<PathBuf>,
-}
-
-type Shared<'a> = State<'a, Mutex<Last>>;
+type Last = Mutex<Report>;
 
 /// Eén ding tegelijk: niet scannen terwijl er iets naar de prullenbak gaat.
 #[derive(Default)]
@@ -51,7 +44,7 @@ async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, fol
     let window = app.clone();
     let report = work(move || -> Result<Report, Reason> {
         let kept = window.state::<Store>().kept().map_err(|_| reason("keepUnreadable", ""))?;
-        // Alleen mappen die via "Map toevoegen" in de lijst zijn gekomen.
+        // Alleen mappen die via "Add folder" in de lijst zijn gekomen.
         let known = window.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))?;
         let folders: Vec<PathBuf> = known.into_iter().filter(|f| folders.contains(f)).collect();
         Ok(scan::scan(&areas, &folders, &kept, |done, total| {
@@ -59,27 +52,24 @@ async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, fol
         }))
     })
     .await??;
-    *app.state::<Mutex<Last>>().lock().unwrap() = Last { report: report.clone(), opened: HashSet::new() };
+    *app.state::<Last>().lock().unwrap() = report.clone();
     Ok(report)
 }
 
 #[tauri::command]
-fn open_folder(app: AppHandle, last: Shared, path: PathBuf) -> Result<(), Reason> {
-    let mut last = last.lock().unwrap();
-    if !last.report.found.iter().any(|f| f.path == path) {
+fn open_folder(app: AppHandle, last: State<Last>, path: PathBuf) -> Result<(), Reason> {
+    if !last.lock().unwrap().found.iter().any(|f| f.path == path) {
         return Err(reason("notListed", ""));
     }
-    app.opener().reveal_item_in_dir(&path).map_err(|_| reason("missing", ""))?;
-    last.opened.insert(path);
-    Ok(())
+    app.opener().reveal_item_in_dir(&path).map_err(|_| reason("missing", ""))
 }
 
 #[tauri::command]
 async fn set_kept(app: AppHandle, lock: State<'_, Busy>, path: PathBuf, keep: bool) -> Result<(), Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
-    let last = app.state::<Mutex<Last>>();
+    let last = app.state::<Last>();
     let mut last = last.lock().unwrap();
-    let found = last.report.found.iter_mut().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
+    let found = last.found.iter_mut().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
     let store = app.state::<Store>();
     let mut kept = store.kept().map_err(|_| reason("keepUnreadable", ""))?;
     let name = normal(&path.to_string_lossy());
@@ -100,7 +90,7 @@ fn get_folders(app: AppHandle) -> Result<Vec<PathBuf>, Reason> {
 /// Windows vraagt om een map. Het venster kan zelf geen pad opgeven.
 #[tauri::command]
 async fn add_folder(app: AppHandle, window: WebviewWindow) -> Result<Option<PathBuf>, Reason> {
-    let picked = work(move || window.dialog().file().set_parent(&window).set_title("Map toevoegen aan de scan").blocking_pick_folder()).await?;
+    let picked = work(move || window.dialog().file().set_parent(&window).set_title("Add a folder to the scan").blocking_pick_folder()).await?;
     let Some(picked) = picked else { return Ok(None) };
     let folder = custom::check(&picked.into_path().map_err(|_| reason("missing", ""))?)?;
     let store = app.state::<Store>();
@@ -129,12 +119,12 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     let _busy = lock.0.try_lock().map_err(busy)?;
     let mut chosen: Vec<(Found, bool)> = Vec::new();
     {
-        let last = app.state::<Mutex<Last>>();
+        let last = app.state::<Last>();
         let last = last.lock().unwrap();
         for path in paths {
-            let found = last.report.found.iter().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
+            let found = last.found.iter().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
             if !chosen.iter().any(|(f, _)| f.path == path) {
-                chosen.push((found.clone(), last.opened.contains(&path)));
+                chosen.push((found.clone(), reviewed));
             }
         }
     }
@@ -154,8 +144,8 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     .await;
     moving.store(false, Ordering::SeqCst);
     let outcomes = outcomes?;
-    let last = app.state::<Mutex<Last>>();
-    last.lock().unwrap().report.found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && f.path.starts_with(&o.path)));
+    let last = app.state::<Last>();
+    last.lock().unwrap().found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && f.path.starts_with(&o.path)));
     Ok(outcomes)
 }
 
@@ -206,7 +196,7 @@ pub fn run() {
             menu::add(app.handle())?;
             Ok(())
         })
-        .manage(Mutex::new(Last::default()))
+        .manage(Last::default())
         .manage(Busy::default())
         .manage(Moving::default())
         .on_window_event(|window, event| {
@@ -219,5 +209,5 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![start_scan, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
-        .expect("CleanUp kon niet starten");
+        .expect("CleanUp could not start");
 }

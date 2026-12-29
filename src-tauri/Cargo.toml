@@ -1,7 +1,7 @@
 [package]
 name = "cleanup"
-version = "0.3.0"
-description = "CleanUp: resten van verwijderde programma's vinden"
+version = "0.4.0"
+description = "CleanUp: find leftovers of uninstalled programs"
 edition = "2024"
 
 [lib]
