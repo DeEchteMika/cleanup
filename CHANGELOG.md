@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.0 (2026-12-30)
+
+- The first full version. The code and all versions are now together at github.com/DeEchteMika/cleanup
+- Updates come from there from now on
+
 ## v0.9.2 (2026-12-29)
 
 A safety update. CleanUp was tested hard with fake folders, and everything found is fixed.

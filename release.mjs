@@ -1,5 +1,5 @@
 // Bouwt de ondertekende installer. Met --publish komt de versie ook op GitHub:
-// de code als release in deze privé-repo, de installer in de openbare repo waar de app updates zoekt.
+// in deze repo, en in de oude repo waar versies tot en met 0.9.2 nog updates zoeken.
 // Gebruik: npm run release   of   npm run release -- --publish
 
 import { execFileSync, execSync } from "node:child_process";
@@ -7,7 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PUBLIC = "DeEchteMika/cleanup-releases";
+const REPO = "DeEchteMika/cleanup";
+const OLD = "DeEchteMika/cleanup-releases";
 const KEY = path.join(os.homedir(), ".tauri", "cleanup.key");
 const publish = process.argv.includes("--publish");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -57,7 +58,7 @@ fs.writeFileSync(
       platforms: {
         "windows-x86_64": {
           signature: fs.readFileSync(`${bundle}.sig`, "utf8"),
-          url: `https://github.com/${PUBLIC}/releases/download/${tag}/CleanUp-Setup.exe`,
+          url: `https://github.com/${REPO}/releases/download/${tag}/CleanUp-Setup.exe`,
         },
       },
     },
@@ -72,7 +73,7 @@ if (publish) {
   git("tag", "-a", tag, "-m", tag);
   git("push", "origin", "HEAD", tag);
   const gh = (...args) => execFileSync("gh", args, { stdio: "inherit" });
-  gh("release", "create", tag, setup, "--verify-tag", "--title", tag, "--notes-file", `${out}/notes.md`);
-  // Als laatste, want vanaf nu zien bestaande installaties de update.
-  gh("release", "create", tag, setup, `${out}/latest.json`, "--repo", PUBLIC, "--title", tag, "--notes-file", `${out}/notes.md`);
+  // Vanaf nu zien bestaande installaties de update.
+  gh("release", "create", tag, setup, `${out}/latest.json`, "--verify-tag", "--title", tag, "--notes-file", `${out}/notes.md`);
+  gh("release", "create", tag, setup, `${out}/latest.json`, "--repo", OLD, "--title", tag, "--notes-file", `${out}/notes.md`);
 }

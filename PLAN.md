@@ -44,26 +44,6 @@ Binnen de map `Microsoft` wordt alleen Edge beoordeeld. WebView2 is beschermd: v
 
 Kan de app iets niet lezen of controleren, dan is het nooit "waarschijnlijk een rest".
 
-## Voorbeelden van deze laptop (2026-12-29)
-
-Deze gevallen worden tests. De verwachting is een eerste inschatting op basis van naam, datum en programmalijst.
-
-| Map | Verwachting | Waarom |
-|---|---|---|
-| Roaming\McAfee, Roaming\iMobie | Rest | Programma staat niet meer in de lijst, lang niet gewijzigd |
-| Local\BlueStacks X | Rest | Programma staat niet meer in de lijst, map gewijzigd in augustus 2026 |
-| Local\Steam | Twijfel | Steam is weg, maar er staan inloggegevens van de ingebouwde browser in |
-| Program Files (x86)\Microsoft\Edge | Rest | Edge is verwijderd |
-| Local\Microsoft\Edge | Twijfel | Bladwijzers en misschien wachtwoorden |
-| Program Files (x86)\EasyAntiCheat_EOS | Twijfel | Wordt door meerdere spellen gedeeld |
-| Roaming\obs-studio | Twijfel | Zelfgemaakte scènes |
-| Roaming\EldenRing, Local\Pal | Twijfel | Waarschijnlijk saves |
-| Roaming\.minecraft | Twijfel | Bevat werelden en screenshots |
-| Program Files\Common Files\PUBG | In gebruik | De dienst zksvc staat er nog en verwijst ernaar |
-| Local\ms-playwright, Local\pdk-ontwerp-cache | Twijfel | Van ontwikkeltools, die niet in de programmalijst staan |
-| Local\Perplexity | In gebruik | Hoort bij de browser Comet: andere naam dan het programma |
-| ProgramData\Package Cache | Beschermd | Nodig om programma's te repareren of verwijderen |
-
 ## Veiligheid bij weggooien
 
 - Niets is vooraf aangevinkt.
@@ -74,7 +54,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
 - Vlak voor het weggooien worden alle controles opnieuw gedaan. Is er iets veranderd of in gebruik, dan blijft de map staan.
 - Twijfel kan alleen na een vraag "Are you sure?" met de redenen erbij.
-- In mappen die je zelf toevoegt is alles twijfel, tenzij er een programma in stond dat nu weg is. Te ruime keuzes en mappen van Windows worden geweigerd.
+- In mappen die je zelf toevoegt en op andere schijven is alles twijfel. Te ruime keuzes en mappen van Windows worden geweigerd.
 - In Temp is alleen oud wat niet gemaakt of gewijzigd is sinds de laatste keer opstarten, en ook niet in de laatste dag. De aanmaakdatum telt mee, want uitgepakte bestanden houden hun oude wijzigingsdatum. Alleen `AppData\Local\Temp` telt, niet de variabele TEMP.
 - De vorige uitslag is alleen om te bekijken. Aanvinken kan pas na een nieuwe scan.
 - Boven 20 mappen of 5 GB vraagt de app een extra bevestiging.
@@ -102,5 +82,6 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.9: meer plekken**: andere vaste schijven (standaard uit), verborgen programmamappen in je gebruikersmap, dode snelkoppelingen. Niets hiervan gaat mee in Quick clean. Mappen met sleutels of gesprekken (`SECRET` in `judge.rs`) blijven altijd staan
 - [x] **v0.9.1: Drives**: één lijst met alle vaste schijven
 - [x] **v0.9.2: veiligheid**: twee agents hebben geprobeerd CleanUp kapot te krijgen; de gevallen staan als test in `mod hard_cases`
+- [x] **v1.0: openbaar**: code en installers samen in deze repo
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten
