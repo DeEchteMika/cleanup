@@ -27,6 +27,8 @@ pub enum Area {
     ProgramFiles,
     ProgramFilesX86,
     CommonFiles,
+    /// Een map die je zelf hebt toegevoegd.
+    Custom,
 }
 
 /// Het venster maakt er een zin van.
@@ -82,6 +84,17 @@ const SHARED: &[&str] = &["battleye", "easyanticheat", "easyanticheat_eos"];
 pub fn protected(name: &str) -> bool {
     let name = name.to_lowercase();
     PROTECTED.contains(&name.as_str())
+}
+
+/// In een zelf gekozen map kunnen ook je eigen spullen staan. Deze mappen blijven dan altijd staan.
+const PERSONAL: &[&str] = &[
+    "3d objects", "afbeeldingen", "appdata", "bureaublad", "contacts", "documenten", "downloads", "favorites", "links", "music", "muziek", "onedrive",
+    "perflogs", "pictures", "program files", "program files (x86)", "programdata", "recovery", "saved games", "searches", "system volume information",
+    "users", "video's", "videos", "windows", "windows.old",
+];
+
+pub fn stays(area: Area, name: &str) -> bool {
+    protected(name) || (area == Area::Custom && (name.starts_with('$') || PERSONAL.contains(&name.to_lowercase().as_str())))
 }
 
 pub struct Folder<'a> {
@@ -197,6 +210,10 @@ fn gone(folder: &Folder, facts: &Facts) -> Vec<Reason> {
     reasons
 }
 
+fn lived_here(path: &str, facts: &Facts) -> bool {
+    facts.references.iter().any(|r| !r.alive && within(&r.target, path)) || facts.traces.iter().any(|t| !t.alive && within(&t.path, path))
+}
+
 /// Redenen om te twijfelen, nu we weten wat erin zit.
 fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
     let mut reasons = Vec::new();
@@ -226,6 +243,8 @@ fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
         Area::CommonFiles => reasons.push(reason("shared", "")),
         // Windows maakt deze map zelf aan.
         Area::LocalPrograms if folder.name.eq_ignore_ascii_case("Common") => reasons.push(reason("shared", "")),
+        // Alleen een programma dat in deze map zelf stond, is hier bewijs genoeg.
+        Area::Custom if !lived_here(&path, facts) => reasons.push(reason("ownFolder", "")),
         Area::LocalLow if contents.files > 0 => reasons.push(reason("gameData", "")),
         _ => {}
     }
@@ -249,7 +268,7 @@ fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
 }
 
 pub fn judge(folder: &Folder, facts: &Facts, contents: &Contents) -> (Label, Vec<Reason>) {
-    if !is_edge(folder.path) && protected(folder.name) {
+    if !is_edge(folder.path) && stays(folder.area, folder.name) {
         return (Label::Protected, vec![reason("protected", "")]);
     }
     let keep = keep(folder, facts);
@@ -393,6 +412,19 @@ mod tests {
     fn windows_is_protected_even_when_empty() {
         for name in ["Microsoft", "Package Cache", "Packages", "NVIDIA", "Windows Defender", "WindowsApps", "Temp", "app.cleanup.desktop"] {
             assert_eq!(local(name, &facts(), &Contents::default()).0, Label::Protected, "{name}");
+        }
+    }
+
+    #[test]
+    fn your_own_folders_need_more_proof() {
+        let mut facts = facts();
+        // Dezelfde naam als iets dat weg is, zegt hier te weinig. Leeg ook.
+        assert_eq!(check(Area::Custom, r"C:\Spullen\Steam", &facts, &old()).0, Label::Doubt);
+        assert_eq!(check(Area::Custom, r"C:\Spullen\Leeg", &facts, &Contents::default()).0, Label::Doubt);
+        facts.traces.push(trace(r"C:\Spullen\Oud spel\spel.exe", false));
+        assert_eq!(check(Area::Custom, r"C:\Spullen\Oud spel", &facts, &old()).0, Label::Leftover);
+        for name in ["Downloads", "Pictures", "Users", "$Recycle.Bin", "Windows", "Documents"] {
+            assert_eq!(check(Area::Custom, &format!(r"G:\{name}"), &facts, &Contents::default()).0, Label::Protected, "{name}");
         }
     }
 

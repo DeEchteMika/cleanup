@@ -1,4 +1,4 @@
-// De balk met een nieuwe versie, en zelf zoeken naar updates onderaan het venster.
+// De balk met een nieuwe versie, en zoeken met de knop Updates.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -35,18 +35,18 @@ async function findQuietly() {
   render();
 }
 
-export async function initUpdates(explain) {
+export async function initUpdates(explain, say) {
   const version = await window.__TAURI__.app.getVersion();
   $("#version").textContent = `CleanUp ${version}`;
 
   $("#find-update").addEventListener("click", async () => {
     $("#find-update").disabled = true;
-    $("#version").textContent = "Zoeken naar updates…";
+    say("Zoeken naar updates…");
     try {
       await find();
-      $("#version").textContent = found ? `CleanUp ${version}. Versie ${found.version} is er.` : `CleanUp ${version} is de nieuwste versie.`;
+      say(found ? `Versie ${found.version} is er.` : `CleanUp ${version} is de nieuwste versie.`);
     } catch (error) {
-      $("#version").textContent = explain(error);
+      say(explain(error));
     }
     render();
   });

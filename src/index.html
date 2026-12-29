@@ -8,61 +8,73 @@
     <script type="module" src="main.js"></script>
   </head>
   <body>
-    <main>
-      <header>
-        <div>
-          <h1>Resten van verwijderde programma's</h1>
-          <p class="muted">Jij kiest wat weg mag. Alles gaat naar de prullenbak.</p>
-        </div>
-        <div class="buttons">
-          <button type="button" id="to-log">Logboek</button>
-          <button type="submit" form="places" id="scan" class="primary">Scannen</button>
-        </div>
-      </header>
+    <svg hidden>
+      <symbol id="i-scan" viewBox="0 0 24 24"><path d="M2 5h7l2 2h9v11H2z" fill="#f2c14b" stroke="#a87a14" /><circle cx="14" cy="13" r="5" fill="#dff0ff" stroke="#2b5f94" stroke-width="1.6" /><path d="m17.8 16.8 4 4" stroke="#2b5f94" stroke-width="2.6" stroke-linecap="round" /></symbol>
+      <symbol id="i-add" viewBox="0 0 24 24"><path d="M2 5h7l2 2h10v12H2z" fill="#f2c14b" stroke="#a87a14" /><circle cx="17.5" cy="16.5" r="5" fill="#2f9a4a" stroke="#1c6a30" /><path d="M17.5 13.8v5.4M14.8 16.5h5.4" stroke="#fff" stroke-width="1.8" /></symbol>
+      <symbol id="i-open" viewBox="0 0 24 24"><path d="M2 5h7l2 2h9v4H2z" fill="#d9a22e" stroke="#a87a14" /><path d="M4.5 10H23l-3 9H2z" fill="#f8d576" stroke="#a87a14" /></symbol>
+      <symbol id="i-keep" viewBox="0 0 24 24"><path d="M12 2.5 20 5v6c0 5-3.4 8.7-8 10.5C7.400 19.700 4 16 4 11V5z" fill="#4a90d9" stroke="#24588f" /><path d="m8.200 11.800 2.800 2.800 5-5.400" fill="none" stroke="#fff" stroke-width="2" /></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14l-1.500 14h-11z" fill="#dfe6ec" stroke="#5c6a77" /><path d="M9 10.500 9.500 18M12 10.500V18M15 10.500 14.500 18" stroke="#5c6a77" /><path d="M4 4.500h16V7H4zM9.500 2.500h5v2h-5z" fill="#b9c5cf" stroke="#5c6a77" /></symbol>
+      <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 2.500h12l4 4v15H4z" fill="#fff" stroke="#6b7680" /><path d="M16 2.500v4h4" fill="#dfe6ec" stroke="#6b7680" /><path d="M7 10h10M7 13h10M7 16h7" stroke="#4a90d9" stroke-width="1.400" /></symbol>
+      <symbol id="i-update" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.500" fill="#2f9a4a" stroke="#1c6a30" /><path d="M12 6v8M8.300 10.800 12 14.500l3.700-3.700M8 17.500h8" fill="none" stroke="#fff" stroke-width="2" /></symbol>
+    </svg>
 
-      <form id="places">
+    <div id="toolbar" role="toolbar" aria-label="Acties">
+      <button type="button" id="scan"><svg><use href="#i-scan" /></svg>Scannen</button>
+      <button type="button" id="add"><svg><use href="#i-add" /></svg>Map toevoegen</button>
+      <hr />
+      <button type="button" id="open" disabled><svg><use href="#i-open" /></svg>Map tonen</button>
+      <button type="button" id="keep" disabled><svg><use href="#i-keep" /></svg><span>Altijd houden</span></button>
+      <button type="button" id="trash" disabled><svg><use href="#i-trash" /></svg>Naar prullenbak</button>
+      <hr />
+      <button type="button" id="to-log"><svg><use href="#i-log" /></svg>Logboek</button>
+      <button type="button" id="find-update"><svg><use href="#i-update" /></svg>Updates</button>
+    </div>
+
+    <div id="update" role="status" hidden>
+      <span id="update-text"></span>
+      <button type="button" id="update-now">Nu bijwerken</button>
+      <button type="button" id="update-later">Later</button>
+    </div>
+
+    <div id="body">
+      <form id="places" aria-label="Waar zoeken?">
         <fieldset>
           <legend>Waar zoeken?</legend>
-          <label><input type="checkbox" value="roaming,local,localPrograms,localLow" checked /><span>AppData<small>Instellingen en gegevens van programma's</small></span></label>
-          <label><input type="checkbox" value="programData" checked /><span>ProgramData<small>Voor alle gebruikers. Alleen bekijken</small></span></label>
-          <label><input type="checkbox" value="programFiles,programFilesX86,commonFiles" checked /><span>Program Files<small>De programma's zelf. Alleen bekijken</small></span></label>
+          <label><input type="checkbox" value="roaming" checked />AppData\Roaming</label>
+          <label><input type="checkbox" value="local" checked />AppData\Local</label>
+          <label><input type="checkbox" value="localPrograms" checked />AppData\Local\Programs</label>
+          <label><input type="checkbox" value="localLow" checked />AppData\LocalLow</label>
+          <label><input type="checkbox" value="programData" checked />ProgramData</label>
+          <label><input type="checkbox" value="programFiles" checked />Program Files</label>
+          <label><input type="checkbox" value="programFilesX86" checked />Program Files (x86)</label>
+          <label><input type="checkbox" value="commonFiles" checked />Common Files</label>
+        </fieldset>
+        <fieldset>
+          <legend>Eigen mappen</legend>
+          <div id="own"></div>
+          <p id="own-none">Nog geen. Kies Map toevoegen; CleanUp kijkt dan naar de mappen die daarin staan.</p>
         </fieldset>
       </form>
 
-      <div id="update" class="notice" role="status" hidden>
-        <p id="update-text"></p>
-        <button type="button" id="update-later">Later</button>
-        <button type="button" id="update-now" class="primary">Nu bijwerken</button>
-      </div>
-      <p id="error" class="notice bad" role="alert" hidden></p>
-      <div id="done" class="notice good" role="status" hidden></div>
-      <p id="failed" class="notice" role="status" hidden></p>
-      <div id="busy" role="status" hidden><p id="busy-text"></p><progress id="bar"></progress></div>
-
-      <section id="result" hidden>
-        <div id="tabs" role="group" aria-label="Uitslag filteren"></div>
-        <p id="about" class="muted"></p>
-        <ul id="rows" class="rows"></ul>
-        <p id="nothing" class="muted" hidden>Hier staat niets in.</p>
-        <div id="chosen" hidden>
-          <p id="chosen-text" role="status"></p>
-          <button type="button" id="clear">Niets kiezen</button>
-          <button type="button" id="trash" class="danger">Naar prullenbak…</button>
+      <main>
+        <div id="tabs" role="tablist" aria-label="Uitslag"></div>
+        <div id="list">
+          <table>
+            <thead><tr></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p id="nothing"></p>
         </div>
-      </section>
+        <section id="details" aria-label="Uitleg" aria-live="polite"></section>
+      </main>
+    </div>
 
-      <section id="log" hidden>
-        <h2>Logboek</h2>
-        <p class="muted">Terugzetten kan zolang de map nog in de prullenbak staat.</p>
-        <ul id="log-rows" class="rows"></ul>
-        <p id="log-nothing" class="muted" hidden>Je hebt nog niets weggegooid.</p>
-      </section>
-
-      <footer>
-        <span id="version" role="status"></span>
-        <button type="button" id="find-update">Zoeken naar updates</button>
-      </footer>
-    </main>
+    <footer>
+      <span id="status" role="status"></span>
+      <progress id="bar" aria-label="Voortgang" hidden></progress>
+      <span id="chosen"></span>
+      <span id="version"></span>
+    </footer>
 
     <dialog id="confirm" aria-labelledby="confirm-title">
       <form method="dialog">
@@ -71,9 +83,17 @@
         <ul id="confirm-list"></ul>
         <label id="confirm-check" hidden><input type="checkbox" /><span></span></label>
         <div class="buttons">
-          <button value="no" autofocus>Annuleren</button>
-          <button value="yes" id="confirm-yes" class="danger">Naar prullenbak</button>
+          <button value="yes" id="confirm-yes">Naar prullenbak</button>
+          <button value="no" id="confirm-no">Annuleren</button>
         </div>
+      </form>
+    </dialog>
+
+    <dialog id="message" aria-labelledby="message-title">
+      <form method="dialog">
+        <h2 id="message-title"></h2>
+        <div id="message-text"></div>
+        <div class="buttons"><button>OK</button></div>
       </form>
     </dialog>
   </body>

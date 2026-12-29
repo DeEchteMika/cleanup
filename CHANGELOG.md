@@ -1,5 +1,16 @@
 # Wijzigingen
 
+## v0.3.0 (2026-12-29)
+
+- Nieuwe look zoals een klassiek Windows-programma: menubalk, knoppenbalk, tabbladen en een statusbalk
+- Een compacte tabel die je sorteert door op een kolom te klikken, met de uitleg in een paneel eronder
+- Elke map heeft een vakje. Kan een map niet weg, dan is het vakje grijs en staat de reden erbij
+- Twijfelmappen kun je aanvinken nadat je ze hebt bekeken
+- Kies per plek waar CleanUp zoekt, en voeg eigen mappen toe. Mappen van Windows en te ruime keuzes worden geweigerd
+- Licht, donker of zoals Windows, via het menu Beeld
+- Bediening met het toetsenbord: F5, pijltjes, spatie, Enter en Delete
+- F5 maakt de uitslag niet meer per ongeluk leeg
+
 ## v0.2.0 (2026-12-29)
 
 - Mappen naar de prullenbak, na zelf aanvinken en bevestigen. Nooit definitief

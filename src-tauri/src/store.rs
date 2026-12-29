@@ -88,6 +88,24 @@ impl Store {
         self.read("keep.json")
     }
 
+    /// Mappen die je zelf hebt toegevoegd.
+    pub fn folders(&self) -> io::Result<Vec<PathBuf>> {
+        self.read("folders.json")
+    }
+
+    pub fn save_folders(&self, folders: &[PathBuf]) -> io::Result<()> {
+        self.write("folders.json", &folders)
+    }
+
+    /// "light", "dark" of leeg voor wat Windows gebruikt. Een kapot bestand maakt hier niets uit.
+    pub fn theme(&self) -> String {
+        self.read("theme.json").unwrap_or_default()
+    }
+
+    pub fn save_theme(&self, theme: &str) -> io::Result<()> {
+        self.write("theme.json", &theme)
+    }
+
     pub fn save_kept(&self, kept: &[String]) -> io::Result<()> {
         self.write("keep.json", &kept)
     }

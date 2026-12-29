@@ -18,6 +18,8 @@ Windows-app die resten van verwijderde programma's vindt. Jij kiest wat weg mag,
 - `names.rs`: namen en paden vergelijken
 - `judge.rs`: het oordeel over één map, met de beschermde lijst. Zuivere logica, dus goed te testen
 - `scan.rs`: de gekozen plekken langslopen
+- `custom.rs`: welke mappen je zelf mag toevoegen
+- `menu.rs`: de menubalk en het thema
 - `saves.rs`: plekken waar games hun saves bewaren, uit `data/saves.txt`
 - `remove.rs`: weggooien en terugzetten, met alle controles. De enige plek die iets verplaatst
 - `store.rs`: het logboek en de lijst "altijd houden"

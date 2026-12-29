@@ -1,8 +1,9 @@
 //! Loopt de gekozen plekken langs. Leest alleen en volgt geen links naar andere mappen.
 
 use crate::{
+    custom,
     facts::{Facts, Ghost},
-    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, keep, protected},
+    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, keep, stays},
     names::{normal, squash},
     remove::allowed,
     saves::game_in,
@@ -22,6 +23,8 @@ use std::{
 #[derive(Clone, Debug, Serialize)]
 pub struct Found {
     pub area: Area,
+    /// De plek waar hij in staat.
+    pub root: PathBuf,
     pub name: String,
     pub path: PathBuf,
     pub label: Label,
@@ -54,6 +57,7 @@ pub fn place(area: Area) -> Option<PathBuf> {
         Area::ProgramFiles => from("ProgramFiles"),
         Area::ProgramFilesX86 => from("ProgramFiles(x86)"),
         Area::CommonFiles => from("CommonProgramFiles"),
+        Area::Custom => None,
     }
 }
 
@@ -128,14 +132,21 @@ pub fn measure(folder: &Path) -> Contents {
 
 struct Candidate {
     area: Area,
+    root: PathBuf,
     label: String,
     path: PathBuf,
 }
 
-fn candidates(areas: &[Area], failed: &mut Vec<String>) -> Vec<Candidate> {
+fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> Vec<Candidate> {
     let mut out = Vec::new();
-    for &area in areas {
-        let Some(root) = place(area) else { continue };
+    let mut roots: Vec<(Area, PathBuf)> = areas.iter().filter_map(|&area| Some((area, place(area)?))).collect();
+    for folder in folders {
+        match custom::check(folder) {
+            Ok(root) => roots.push((Area::Custom, root)),
+            Err(_) => failed.push(folder.display().to_string()),
+        }
+    }
+    for (area, root) in roots {
         let entries = match fs::read_dir(&root) {
             Ok(entries) => entries,
             Err(error) => {
@@ -154,10 +165,10 @@ fn candidates(areas: &[Area], failed: &mut Vec<String>) -> Vec<Candidate> {
             let path = entry.path();
             // Binnen Microsoft beoordelen we alleen Edge; de rest is van Windows.
             let edge = path.join("Edge");
-            if label.eq_ignore_ascii_case("Microsoft") && is_edge(&edge.to_string_lossy()) && edge.is_dir() {
-                out.push(Candidate { area, label: r"Microsoft\Edge".into(), path: edge });
+            if area != Area::Custom && label.eq_ignore_ascii_case("Microsoft") && is_edge(&edge.to_string_lossy()) && edge.is_dir() {
+                out.push(Candidate { area, root: root.clone(), label: r"Microsoft\Edge".into(), path: edge });
             }
-            out.push(Candidate { area, label, path });
+            out.push(Candidate { area, root: root.clone(), label, path });
         }
     }
     out
@@ -167,11 +178,12 @@ fn look(candidate: &Candidate, facts: &Facts) -> Found {
     let path = candidate.path.to_string_lossy();
     let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
     let folder = Folder { area: candidate.area, name: &name, path: &path };
-    let stays = (!is_edge(&path) && protected(&name)) || !keep(&folder, facts).is_empty();
+    let stays = (!is_edge(&path) && stays(candidate.area, &name)) || !keep(&folder, facts).is_empty();
     let contents = if stays { None } else { Some(Contents { game: game_in(candidate.area, &candidate.path), ..measure(&candidate.path) }) };
     let (label, reasons) = judge(&folder, facts, contents.as_ref().unwrap_or(&Contents::default()));
     Found {
         area: candidate.area,
+        root: candidate.root.clone(),
         name: candidate.label.clone(),
         path: candidate.path.clone(),
         label,
@@ -186,13 +198,13 @@ fn look(candidate: &Candidate, facts: &Facts) -> Found {
 
 /// Dezelfde map nog eens beoordelen, vlak voor het weggooien.
 pub fn look_again(found: &Found, facts: &Facts) -> Found {
-    look(&Candidate { area: found.area, label: found.name.clone(), path: found.path.clone() }, facts)
+    look(&Candidate { area: found.area, root: found.root.clone(), label: found.name.clone(), path: found.path.clone() }, facts)
 }
 
-pub fn scan(areas: &[Area], kept: &[String], progress: impl Fn(usize, usize) + Sync) -> Report {
+pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl Fn(usize, usize) + Sync) -> Report {
     let facts = Facts::collect();
     let mut failed: Vec<String> = facts.failed.iter().map(|f| f.to_string()).collect();
-    let candidates = candidates(areas, &mut failed);
+    let candidates = candidates(areas, folders, &mut failed);
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let found = Mutex::new(Vec::with_capacity(candidates.len()));
     // Niet meer dan vier tegelijk, zodat de laptop bruikbaar blijft.
@@ -256,7 +268,7 @@ mod tests {
     fn laptop() {
         let start = std::time::Instant::now();
         let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles];
-        let report = scan(&areas, &[], |_, _| {});
+        let report = scan(&areas, &[], &[], |_, _| {});
         for label in [Label::Leftover, Label::Doubt, Label::InUse, Label::Protected] {
             println!("\n== {label:?}");
             for f in report.found.iter().filter(|f| f.label == label) {

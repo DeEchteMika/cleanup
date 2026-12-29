@@ -1,5 +1,7 @@
+mod custom;
 mod facts;
 mod judge;
+mod menu;
 mod names;
 mod remove;
 mod saves;
@@ -7,13 +9,14 @@ mod scan;
 mod store;
 mod update;
 
-use judge::{Area, Reason, reason};
+use judge::{Area, Label, Reason, reason};
 use names::normal;
 use remove::{Logged, MANY_BYTES, MANY_FOLDERS, Outcome};
 use scan::{Found, Report};
 use std::{collections::HashSet, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
 use store::Store;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// De laatste uitslag. Het venster kan alleen iets doen met mappen die hierin staan.
@@ -43,12 +46,15 @@ async fn work<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Re
 }
 
 #[tauri::command]
-async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>) -> Result<Report, Reason> {
+async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, folders: Vec<PathBuf>) -> Result<Report, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
     let window = app.clone();
     let report = work(move || -> Result<Report, Reason> {
         let kept = window.state::<Store>().kept().map_err(|_| reason("keepUnreadable", ""))?;
-        Ok(scan::scan(&areas, &kept, |done, total| {
+        // Alleen mappen die via "Map toevoegen" in de lijst zijn gekomen.
+        let known = window.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))?;
+        let folders: Vec<PathBuf> = known.into_iter().filter(|f| folders.contains(f)).collect();
+        Ok(scan::scan(&areas, &folders, &kept, |done, total| {
             let _ = window.emit("progress", (done, total));
         }))
     })
@@ -86,7 +92,38 @@ async fn set_kept(app: AppHandle, lock: State<'_, Busy>, path: PathBuf, keep: bo
     Ok(())
 }
 
-/// `reviewed`: je hebt bij een grote opruiming aangevinkt dat je de lijst bekeken hebt.
+#[tauri::command]
+fn get_folders(app: AppHandle) -> Result<Vec<PathBuf>, Reason> {
+    app.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))
+}
+
+/// Windows vraagt om een map. Het venster kan zelf geen pad opgeven.
+#[tauri::command]
+async fn add_folder(app: AppHandle, window: WebviewWindow) -> Result<Option<PathBuf>, Reason> {
+    let picked = work(move || window.dialog().file().set_parent(&window).set_title("Map toevoegen aan de scan").blocking_pick_folder()).await?;
+    let Some(picked) = picked else { return Ok(None) };
+    let folder = custom::check(&picked.into_path().map_err(|_| reason("missing", ""))?)?;
+    let store = app.state::<Store>();
+    let mut folders = store.folders().map_err(|_| reason("foldersUnreadable", ""))?;
+    let same = |f: &PathBuf| normal(&f.to_string_lossy()) == normal(&folder.to_string_lossy());
+    if folders.iter().any(same) {
+        return Err(reason("alreadyListed", ""));
+    }
+    folders.push(folder.clone());
+    store.save_folders(&folders).map_err(|_| reason("noSave", ""))?;
+    Ok(Some(folder))
+}
+
+/// Haalt de map alleen uit de lijst. Op de schijf gebeurt niets.
+#[tauri::command]
+fn forget_folder(app: AppHandle, path: PathBuf) -> Result<(), Reason> {
+    let store = app.state::<Store>();
+    let mut folders = store.folders().map_err(|_| reason("foldersUnreadable", ""))?;
+    folders.retain(|f| *f != path);
+    store.save_folders(&folders).map_err(|_| reason("noSave", ""))
+}
+
+/// `reviewed`: je hebt bevestigd dat je de lijst bekeken hebt. Verplicht bij twijfel en bij een grote opruiming.
 #[tauri::command]
 async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf>, reviewed: bool) -> Result<Vec<Outcome>, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
@@ -102,7 +139,8 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
         }
     }
     let bytes: u64 = chosen.iter().filter_map(|(f, _)| f.bytes).sum();
-    if !reviewed && (chosen.len() > MANY_FOLDERS || bytes > MANY_BYTES) {
+    let doubt = chosen.iter().any(|(f, _)| f.label == Label::Doubt);
+    if !reviewed && (doubt || chosen.len() > MANY_FOLDERS || bytes > MANY_BYTES) {
         return Err(reason("notReviewed", ""));
     }
     let window = app.clone();
@@ -117,7 +155,7 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     moving.store(false, Ordering::SeqCst);
     let outcomes = outcomes?;
     let last = app.state::<Mutex<Last>>();
-    last.lock().unwrap().report.found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && o.path == f.path));
+    last.lock().unwrap().report.found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && f.path.starts_with(&o.path)));
     Ok(outcomes)
 }
 
@@ -158,12 +196,14 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
         .setup(|app| {
             // Met CLEANUP_DATA kun je testen zonder je eigen logboek te raken.
             let folder = std::env::var_os("CLEANUP_DATA").map(PathBuf::from).map_or_else(|| app.path().app_data_dir(), Ok)?;
             app.manage(Store { folder });
+            menu::add(app.handle())?;
             Ok(())
         })
         .manage(Mutex::new(Last::default()))
@@ -177,7 +217,7 @@ pub fn run() {
                 let _ = window.emit("wait", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![start_scan, open_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_scan, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
         .expect("CleanUp kon niet starten");
 }

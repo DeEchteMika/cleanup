@@ -4,6 +4,7 @@
 //! kan iets niet in de prullenbak, dan blijft het staan in plaats van definitief te verdwijnen.
 
 use crate::{
+    custom,
     facts::Facts,
     judge::{Area, Label, Reason, reason},
     names::normal,
@@ -32,7 +33,7 @@ pub const MANY_BYTES: u64 = 5_000_000_000;
 
 /// Program Files en ProgramData zijn van alle gebruikers en vragen beheerdersrechten. Die blijven staan.
 pub fn allowed(area: Area) -> bool {
-    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow)
+    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -166,7 +167,7 @@ fn find_in(bin: &[trash::TrashItem], path: &Path, since: i64) -> Option<String> 
 /// Alle controles, van goedkoop naar duur, en dan pas de prullenbak in.
 fn one(found: &Found, root: &Path, opened: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
     may(found, opened)?;
-    let inside = if found.area == Area::LocalPrograms || !found.name.contains('\\') { found.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { found.name.clone() };
+    let inside = if !found.name.contains('\\') { found.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { found.name.clone() };
     same_place(&found.path, &inside, root)?;
     unchanged(found, &look_again(found, facts))?;
     let bytes = found.bytes.unwrap_or(0);
@@ -221,7 +222,9 @@ pub fn to_bin(chosen: &[(Found, bool)], store: &Store, progress: impl Fn(usize, 
     let mut out = Vec::new();
     for (done, (found, opened)) in chosen.iter().enumerate() {
         progress(done, chosen.len());
-        let result = place(found.area).ok_or(reason("notAllowed", "")).and_then(|root| one(found, &root, *opened, &facts, store));
+        // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
+        let root = if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
+        let result = root.and_then(|root| one(found, &root, *opened, &facts, store));
         out.push(Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), refused: result.err() });
     }
     out
@@ -290,6 +293,7 @@ mod tests {
     fn found(area: Area, path: &Path, label: Label) -> Found {
         Found {
             area,
+            root: path.parent().unwrap().into(),
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
             path: path.into(),
             label,
