@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1 (2026-12-29)
+
+- New icon: a folder that crumbles away in fire colours, with a sharper version for small sizes. The installer has it too
+
 ## v0.4.0 (2026-12-29)
 
 - The whole app and its installer are in English

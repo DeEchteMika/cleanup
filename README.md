@@ -9,6 +9,7 @@ Windows-app die resten van verwijderde programma's vindt. Jij kiest wat weg mag,
 | Uitslag van deze laptop als tekst | `cargo test laptop -- --ignored --nocapture` (in `src-tauri`) |
 | Weggooien en terugzetten met een nepmap in de echte prullenbak | `cargo test round_trip -- --ignored` (in `src-tauri`) |
 | Lijst met saveplekken vernieuwen | `node scripts/saves.mjs pad/naar/manifest.yaml` |
+| Iconen maken uit `icon.svg` en `icon-small.svg` | `node scripts/icons.mjs` |
 | Ondertekende installer bouwen | `npm run release` |
 | Nieuwe versie uitbrengen | `npm run release -- --publish` |
 

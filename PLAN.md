@@ -84,7 +84,8 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.2: veilig opruimen**: prullenbak, logboek met terugzetten, altijd houden, gamelijst, updateknop
 - [x] **v0.3: Windows-look**: menubalk, tabel, vakjes met reden, zelf mappen kiezen, licht/donker
 - [x] **v0.4: Engels**: de hele app in het Engels, tabblad All, een vraag met de reden bij twijfel
-- [ ] **Nieuw icoon**: een paar voorbeelden naast elkaar, ook in taakbalkformaat; de gebruiker kiest
+- [x] **v0.4.1: nieuw icoon**: map die verkruimelt in vuurkleuren
+- [ ] **Uitslag bij het openen**: uitzoeken of de app bij het openen zelf scant, de laatste uitslag onthoudt, of allebei (eerst de oude uitslag tonen, dan op de achtergrond opnieuw scannen). Meten wat het kost
 - [ ] **v0.5: meer rechten en plekken**: beheerdersrechten voor alleen het weggooien uit Program Files en ProgramData, Temp-map opruimen (alles van voor de laatste keer opstarten, behalve wat in gebruik is of persoonlijk lijkt), andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten
