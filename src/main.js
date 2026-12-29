@@ -26,6 +26,7 @@ let fresh = false; // false: de uitslag van de vorige keer, alleen om te bekijke
 let seen = null; // wanneer die vorige uitslag gemaakt is
 let log = [];
 let own = [];
+let viewing = false; // Overview staat open in plaats van de tabel
 let tab = "all";
 let selected = null; // pad van een map, of nummer in het logboek
 let working = false;
@@ -43,6 +44,9 @@ function message(title, ...content) {
 }
 
 const fail = (error) => message(explain(error));
+// Wat nergens anders opgevangen wordt, laten we zien in plaats van stil te blijven hangen.
+window.addEventListener("error", (event) => fail(event.error ?? event.message));
+window.addEventListener("unhandledrejection", (event) => fail(event.reason));
 
 /** Eén ding tegelijk, met een balk onderin. Met `browse` kun je intussen rondkijken. */
 async function busy(text, job, browse = false) {
@@ -63,13 +67,14 @@ async function busy(text, job, browse = false) {
     $("#bar").hidden = true;
     $("#body").inert = false;
     buttons();
+    showFill();
   }
 }
 
 /* ---------- De tabel ---------- */
 
 const back = (entry) => entry.parts.filter((e) => e.can_restore);
-const state = (entry) => (entry.parts?.length > 1 && entry.parts.some((e) => e.state !== "restored") ? `${back(entry).length} of ${items(entry.parts.length)} in the Recycle Bin` : one(entry));
+const state = (entry) => (entry.parts?.length > 1 && (entry.can_restore || new Set(entry.parts.map((e) => e.state)).size > 1) ? `${back(entry).length} of ${items(entry.parts.length)} in the Recycle Bin` : one(entry));
 const one = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recycle Bin" : "No longer found in the Recycle Bin");
 const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
@@ -135,7 +140,7 @@ function blocked(f) {
   return null;
 }
 
-const isFolder = () => tab !== "log" && tab !== "ghosts";
+const isFolder = () => !viewing && tab !== "log" && tab !== "ghosts";
 const current = () => rowsOf(tab).find((row) => key(row) === selected);
 
 function box(f) {
@@ -226,35 +231,239 @@ function show() {
   if (!current()) selected = null;
   mark();
   totals();
+  pie();
 }
 
 /** Tijdelijke bestanden die samen weggingen, worden één regel. */
-async function getLog() {
+const getLog = async () => collect(await invoke("get_log"), (e) => e.batch);
+
+/** Zet regels met hetzelfde nummer bij elkaar. Zonder nummer blijft een regel los. */
+function collect(entries, by) {
   const rows = [];
   const batches = new Map();
-  for (const e of await invoke("get_log")) {
-    let row = e.batch && batches.get(e.batch);
+  for (const e of entries) {
+    const id = by(e);
+    let row = id && batches.get(id);
     if (!row) {
-      row = e.batch ? { ...e, bytes: 0, parts: [], why: [] } : { ...e, parts: [] };
-      if (e.batch) batches.set(e.batch, row);
+      row = id ? { ...e, bytes: 0, parts: [], why: [] } : { ...e, parts: [] };
+      if (id) batches.set(id, row);
       rows.push(row);
     }
     row.parts.push(e);
-    if (e.batch) {
+    if (id) {
       row.bytes += e.bytes;
       row.can_restore ||= e.can_restore;
     }
   }
   for (const row of batches.values()) {
     const areas = new Set(row.parts.map((e) => e.area));
-    row.name = [...areas].some((a) => a !== "temp" && a !== "cache") ? "Quick clean" : areas.size > 1 ? "Temporary files and caches" : areas.has("cache") ? "Caches" : "Temporary files";
+    const folder = row.parts.find((e) => !loose(e));
+    row.name = folder ? (folder.batch ? "Quick clean" : row.parts.length === 1 ? folder.name : things(row.parts)) : areas.size > 1 ? "Temporary files and caches" : areas.has("cache") ? "Caches" : "Temporary files";
     const places = new Set(row.parts.map((e) => e.path.slice(0, e.path.lastIndexOf("\\"))));
     row.path = places.size === 1 ? [...places][0] : `${places.size} places`;
   }
   return rows;
 }
 
+/* ---------- Overview ---------- */
+
+const SHOWN = 6;
+
+/** Wat er in één klik wegging, grootste eerst. Losse bestanden tellen we op per map. */
+function lines(group) {
+  const sums = new Map();
+  for (const e of group.parts) {
+    const path = loose(e) ? e.path.slice(0, e.path.lastIndexOf("\\")) : e.path;
+    const line = sums.get(path) ?? { path, bytes: 0, count: 0, loose: loose(e) };
+    line.bytes += e.bytes;
+    line.count += 1;
+    sums.set(path, line);
+  }
+  return [...sums.values()].sort((a, b) => b.bytes - a.bytes).map((l) => el("li", {}, el("span", { textContent: l.path, title: l.path }), l.loose ? items(number(l.count)) : "", el("b", { textContent: size(l.bytes) })));
+}
+
+function card(group) {
+  const rows = lines(group);
+  const button = el("button", { type: "button", className: "restore", textContent: group.parts.length > 1 ? "Restore all" : "Restore", disabled: working });
+  button.setAttribute("aria-label", `${button.textContent}: ${group.name}, ${moment(group.at)}`);
+  button.addEventListener("click", () => restore(group));
+  return el(
+    "article",
+    {},
+    el("div", {}, el("h3", { textContent: `${group.name}, ${size(group.bytes)}` }), el("p", { textContent: `${moment(group.at)}. ${state(group)}.` })),
+    group.can_restore ? button : "",
+    el("ul", {}, ...rows.slice(0, SHOWN)),
+    rows.length > SHOWN ? el("details", {}, el("summary", { textContent: `${rows.length - SHOWN} more` }), el("ul", {}, ...rows.slice(SHOWN))) : "",
+  );
+}
+
+async function fillOverview() {
+  // Wat bleef staan, is niet weggegooid en hoort hier niet.
+  const entries = (await invoke("get_log")).filter((e) => e.state !== "failed");
+  const waiting = total(entries.filter((e) => e.can_restore));
+  $("#overview-text").textContent = !entries.length ? "You haven't removed anything yet." : waiting ? `Everything goes to the Windows Recycle Bin. ${size(waiting)} is still in there. That space is free once you empty it, and then you can't restore it anymore.` : "Nothing you removed is in the Recycle Bin anymore, so there is nothing to restore.";
+  $("#groups").replaceChildren(...collect(entries, (e) => e.group ?? e.batch).map(card));
+}
+
+async function overview() {
+  if ($("#to-overview").disabled) return;
+  await fillOverview();
+  setView(true);
+  $("#groups").scrollTo(0, 0);
+}
+
+/** Het prullenbak-icoon van Windows zelf: eerst leeg, dan vol. Lukt dat niet, dan blijft onze eigen tekening staan. */
+async function loadBinIcons() {
+  const icons = await invoke("bin_icons").catch(() => null);
+  if (!icons) return;
+  const canvases = document.querySelectorAll("#empty-bin canvas");
+  icons.forEach(({ width, height, pixels }, i) => {
+    Object.assign(canvases[i], { width, height });
+    canvases[i].getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+  });
+  $("#empty-bin svg").remove();
+  binIcon(false);
+}
+
+function binIcon(full) {
+  if ($("#empty-bin svg")) return;
+  document.querySelectorAll("#empty-bin canvas").forEach((canvas, i) => (canvas.hidden = i !== Number(full)));
+}
+
+/** Het balkje onder de knop: hoe vol de prullenbak is van de schijf waar je bestanden vandaan komen. */
+async function showFill() {
+  const fill = await invoke("bin_fill").catch(() => null);
+  binIcon(Boolean(fill?.[0]));
+  $("#fill").classList.toggle("known", Boolean(fill?.[1]));
+  if (!fill?.[1]) return ($("#empty-bin").title = "");
+  const [used, room] = fill;
+  const share = Math.min(100, (used / room) * 100);
+  // 100% alleen als hij echt vol is, en 0% alleen als hij echt leeg is.
+  const percent = used && share < 1 ? 1 : share < 100 ? Math.floor(share) : 100;
+  $("#fill b").style.width = `${percent}%`;
+  $("#fill small").textContent = `${percent}%`;
+  $("#fill").classList.toggle("full", percent >= 90);
+  $("#empty-bin").title = `The Recycle Bin is ${percent}% full: ${size(used)} of ${size(room)}`;
+}
+
+/** Leegt de hele prullenbak van Windows. Dit is definitief, dus je ziet eerst wat er in ligt dat niet van CleanUp komt. */
+async function emptyBin() {
+  if ($("#empty-bin").disabled) return;
+  let bin = null;
+  await busy("Looking in the Recycle Bin…", async () => {
+    bin = await invoke("bin_contents");
+    say("Ready");
+  });
+  if (!bin) return;
+  if (!bin.length) return message("The Recycle Bin is already empty.");
+  const own = bin.filter((f) => f.own);
+  const others = bin.filter((f) => !f.own);
+  const places = new Map();
+  for (const f of others) {
+    const at = f.path.lastIndexOf("\\");
+    const [folder, name] = [f.path.slice(0, at), f.path.slice(at + 1)];
+    if (!places.has(folder)) places.set(folder, []);
+    places.get(folder).push({ ...f, name });
+  }
+  const names = (list) => `${list.slice(0, 5).map((f) => f.name).join(", ")}${list.length > 5 ? ` and ${number(list.length - 5)} more` : ""}`;
+  const keepOthers = `Keep the ${items(number(others.length))} that CleanUp didn't put there`;
+  const yes = await ask({
+    title: `Empty the Recycle Bin? ${items(number(bin.length))}, ${size(total(bin))}`,
+    text: "This deletes files permanently. You can't restore them after this, not even from Overview.",
+    rows: [
+      ...(own.length ? [el("li", {}, el("b", { textContent: "Removed with CleanUp" }), ` ${items(number(own.length))}, ${size(total(own))}`)] : []),
+      ...(others.length ? [el("li", {}, el("b", { textContent: "Not from CleanUp" }), ` ${items(number(others.length))}, ${size(total(others))}`, el("em", { textContent: "Check these" }), el("small", { textContent: own.length ? "These are deleted too, unless you tick the box below." : "You or another program put these there." }))] : []),
+      ...[...places].sort((a, b) => total(b[1]) - total(a[1])).map(([folder, list]) => el("li", {}, `${folder}, ${size(total(list))}`, el("small", { textContent: names(list) }))),
+    ],
+    yes: "Delete permanently",
+    option: own.length && others.length ? keepOthers : null,
+  });
+  if (!yes) return;
+  const everything = !$("#confirm-check input").checked;
+  await busy("Emptying the Recycle Bin…", async () => {
+    try {
+      const done = await invoke("empty_bin", { others: everything });
+      say(`${items(number(done.count))} deleted permanently, ${size(done.bytes)} free again.`);
+      if (done.left) message(`${items(number(done.left))} couldn't be deleted`, el("p", { textContent: "A program may still be using them. Try again later, or empty the Recycle Bin in Windows." }));
+    } finally {
+      if (viewing) await fillOverview();
+    }
+  });
+}
+
+function setView(on) {
+  viewing = on;
+  $("#overview").hidden = !on;
+  $("main").hidden = on;
+  $("#to-overview").setAttribute("aria-pressed", on);
+  show();
+}
+
+/* ---------- De cirkel ---------- */
+
+// Soort, naam, tabblad. Een soort houdt altijd zijn eigen kleur.
+const PARTS = [
+  ["cache", "Caches", "temp"],
+  ["temp", "Temporary files", "temp"],
+  ["leftover", "Leftovers", "leftover"],
+  ["doubt", "Not sure", "doubt"],
+  ["kept", "Always keep", "kept"],
+];
+
+/** Hoeveel ruimte elke soort inneemt. Een map in een andere gevonden map telt maar één keer mee. */
+function shares() {
+  const rows = report.found.filter((f) => f.bytes).map((f) => ({ kind: f.kept ? "kept" : loose(f) ? f.area : f.label, bytes: f.bytes, path: `${f.path.toLowerCase()}\\` }));
+  rows.sort((a, b) => (a.path < b.path ? -1 : 1));
+  const above = [];
+  for (const row of rows) {
+    while (above.length && !row.path.startsWith(above.at(-1).path)) above.pop();
+    if (above.length) above.at(-1).bytes -= row.bytes;
+    above.push(row);
+  }
+  const sums = {};
+  for (const row of rows) sums[row.kind] = (sums[row.kind] ?? 0) + Math.max(0, row.bytes);
+  return sums;
+}
+
+function pie() {
+  const sums = report ? shares() : {};
+  const parts = PARTS.filter(([kind]) => sums[kind] > 0);
+  const all = parts.reduce((sum, [kind]) => sum + sums[kind], 0);
+  $("#pie").hidden = !all;
+  if (!all) return;
+  const svg = (tag, attributes, ...children) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    node.append(...children);
+    return node;
+  };
+  const RADIUS = 50;
+  const round = 2 * Math.PI * RADIUS;
+  const gap = parts.length > 1 ? 2 : 0;
+  const share = (kind) => `${(sums[kind] / all) * 100 < 1 ? "less than 1" : Math.round((sums[kind] / all) * 100)}%`;
+  let from = 0;
+  const slices = parts.map(([kind, name, to]) => {
+    const long = (sums[kind] / all) * round;
+    // Ook een heel klein deel blijft zichtbaar.
+    const slice = svg("circle", { cx: 66, cy: 66, r: RADIUS, "stroke-dasharray": `${Math.max(long - gap, 1)} ${round}`, "stroke-dashoffset": -from, transform: "rotate(-90 66 66)" }, svg("title", {}, `${name}: ${size(sums[kind])}, ${share(kind)}`));
+    slice.style.stroke = `var(--${kind})`;
+    slice.addEventListener("click", () => go(to));
+    from += long;
+    return slice;
+  });
+  const legend = parts.map(([kind, name, to]) => {
+    const swatch = el("i");
+    swatch.style.background = `var(--${kind})`;
+    const button = el("button", { type: "button", title: `${share(kind)} of what was found. Click to see it.` }, swatch, el("span", { textContent: name }), el("b", { textContent: size(sums[kind]) }));
+    button.addEventListener("click", () => go(to));
+    return button;
+  });
+  const picture = svg("svg", { viewBox: "0 0 132 132", role: "img", "aria-label": `${size(all)} found in total` }, ...slices, svg("text", { x: 66, y: 67 }, size(all)), svg("text", { x: 66, y: 82 }, "in total"));
+  $("#pie div").replaceChildren(picture, ...legend);
+}
+
 async function go(name) {
+  if (viewing) setView(false);
   tab = name;
   selected = null;
   if (name === "log") log = await getLog().catch((error) => (fail(error), []));
@@ -318,6 +527,8 @@ function buttons() {
   $("#scan").disabled = $("#add").disabled = $("#to-log").disabled = working;
   $("#open").disabled = working || !fresh || !row || row.label === "ghosts";
   $("#quick").disabled = working || !fresh || !sure().length;
+  $("#to-overview").disabled = $("#body").inert;
+  for (const button of document.querySelectorAll("#groups .restore, #empty-bin")) button.disabled = working;
   $("#keep").disabled = working || !fresh || !row || !["leftover", "doubt"].includes(row.label);
   $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
   // In Log en Broken entries zie je niet wat er gekozen is.
@@ -368,19 +579,19 @@ async function keep() {
   if (document.activeElement === document.body) $('tbody tr[tabindex="0"]')?.focus();
 }
 
-/** Een vraag met een lijst. Met `check` moet je eerst een vakje aanvinken. */
-function ask({ title, text, rows, yes, check }) {
+/** Een vraag met een lijst. Met `check` moet je eerst een vakje aanvinken; bij `option` mag dat, en lees je het daarna zelf uit. */
+function ask({ title, text, rows, yes, check, option }) {
   const dialog = $("#confirm");
   $("#confirm-title").textContent = title;
   $("#confirm-text").textContent = text;
   $("#confirm-list").replaceChildren(...rows);
   $("#confirm-yes").textContent = yes;
   const input = $("#confirm-check input");
-  $("#confirm-check").hidden = !check;
-  $("#confirm-check span").textContent = check ?? "";
+  $("#confirm-check").hidden = !check && !option;
+  $("#confirm-check span").textContent = check ?? option ?? "";
   input.checked = false;
   $("#confirm-yes").disabled = Boolean(check);
-  input.onchange = () => ($("#confirm-yes").disabled = !input.checked);
+  input.onchange = () => ($("#confirm-yes").disabled = Boolean(check) && !input.checked);
   dialog.returnValue = "no";
   dialog.showModal();
   $("#confirm-list").scrollTop = 0;
@@ -417,12 +628,12 @@ async function quick() {
   const last = (f) => (f.area === "cache" ? 1 + (f.bytes ?? 0) : 0);
   const rows = sure().sort((a, b) => last(a) - last(b));
   const room = await invoke("bin_room");
-  const tight = total(rows) > room ? ` Your Recycle Bin only has room for ${size(room)} now, so part of the largest cache will stay. Empty the Recycle Bin and run Quick clean again to get the rest.` : "";
+  const tight = total(rows) > room ? ` Your Recycle Bin only has room for ${size(room)} now, so not everything fits. What doesn't fit stays in place. Use Empty Recycle Bin first to clean it all.` : "";
   const line = (name, about, list) => (list.length ? [el("li", {}, el("b", { textContent: name }), ` ${things(list)}, ${size(total(list))}`, el("small", { textContent: about }))] : []);
   const left = rows.filter((f) => !loose(f));
   const yes = await ask({
     title: `Quick clean: ${size(total(rows))}`,
-    text: `Only things CleanUp is sure about. Anything in use stays. Everything goes to the Recycle Bin, and you can restore it all at once from the Log.${tight}`,
+    text: `Only things CleanUp is sure about. Anything in use stays. Everything goes to the Recycle Bin, and you can restore it all at once from Overview.${tight}`,
     rows: [
       ...line("Caches", "Your programs make these again. Some things may load slower the first time. Close your browsers and games first to clean more.", rows.filter((f) => f.area === "cache")),
       ...line("Old temporary files", "Not touched since your laptop last started.", rows.filter((f) => f.area === "temp")),
@@ -449,7 +660,7 @@ const remove = (rows, options) =>
     const text = gone.length ? `${kind(gone)} moved to the Recycle Bin, ${size(total(gone))}.` : "Nothing was removed.";
     say(text);
     const parts = [];
-    if (options.quick && gone.length) parts.push(el("p", { textContent: "The space is free once you empty the Recycle Bin. Check first that everything still works." }));
+    if (options.quick && gone.length) parts.push(el("p", { textContent: "The space is free once you click Empty Recycle Bin. Check first that everything still works. Until then you can restore it from Overview." }));
     const names = (list) => list.map((o) => `${o.name} (${items(o.left)})`).join(", ");
     const full = partly.filter((o) => o.full);
     const used = partly.filter((o) => !o.full);
@@ -469,6 +680,7 @@ const restore = (entry) =>
       if (failed.length) message(`${items(failed.length)} couldn't be fully restored`, el("ul", {}, ...failed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))));
     } finally {
       log = await getLog();
+      if (viewing) await fillOverview();
       show();
     }
   });
@@ -516,6 +728,7 @@ function scan(auto = false) {
   const mine = on.filter((value) => own.includes(value));
   if (!on.length) return auto ? undefined : message("Choose at least one place to look on the left.");
   const job = async () => {
+    if (!auto && viewing) setView(false);
     fresh = false;
     chosen.clear();
     if (!auto) [tab, selected] = ["all", null];
@@ -543,7 +756,9 @@ const ACTIONS = {
   keep: run(keep),
   trash: run(trash),
   quick: run(quick),
+  empty: run(emptyBin),
   all: selectAll,
+  overview: run(() => (viewing ? setView(false) : overview())),
   log: run(() => !working && go("log")),
   clear: selectNone,
   none: selectNone,
@@ -552,6 +767,12 @@ const ACTIONS = {
 };
 for (const id of ["scan", "add", "open", "keep", "trash", "all", "none", "quick"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
 $("#to-log").addEventListener("click", ACTIONS.log);
+$("#to-overview").addEventListener("click", ACTIONS.overview);
+$("#overview-close").addEventListener("click", () => setView(false));
+$("#empty-bin").addEventListener("click", ACTIONS.empty);
+// Misschien heb je hem intussen in Windows zelf geleegd.
+window.addEventListener("focus", showFill);
+$("#open-bin").addEventListener("click", run(() => invoke("open_bin")));
 listen("menu", ({ payload }) => {
   if (!document.querySelector("dialog[open]")) ACTIONS[payload]?.();
 });
@@ -631,22 +852,25 @@ listen("trashing", ({ payload: [done, all] }) => {
 
 let off = [];
 try {
-  off = JSON.parse(localStorage.getItem("off") ?? "[]");
+  const saved = JSON.parse(localStorage.getItem("off"));
+  if (Array.isArray(saved)) off = saved;
 } catch {
   // Dan staat gewoon alles aan.
 }
 for (const input of ticks()) input.checked = !off.includes(input.value);
 say("Ready to scan");
 initUpdates(explain, say);
-// Eerst de uitslag van de vorige keer, en intussen opnieuw kijken.
+loadBinIcons().finally(showFill);
+// Eerst de uitslag van de vorige keer, en intussen opnieuw kijken. Wat we onthouden hebben mag het openen nooit
+// tegenhouden: is die uitslag kapot of van een andere versie, dan beginnen we zonder.
 try {
   const last = await invoke("last_report");
   if (last) [report, seen] = [last.report, last.at];
   show();
-  own = await invoke("get_folders");
-  showOwn(off);
-  scan(true);
-} catch (error) {
+} catch {
+  [report, seen] = [null, null];
   show();
-  fail(error);
 }
+own = await invoke("get_folders").catch((error) => (fail(error), []));
+showOwn(off);
+scan(true);

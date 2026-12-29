@@ -34,6 +34,9 @@ pub struct Entry {
     /// Tijdelijke bestanden die samen zijn weggegooid, vormen één regel in het logboek.
     #[serde(default)]
     pub batch: Option<i64>,
+    /// Alles wat je met één klik weggooide heeft hetzelfde nummer. Overview zet het zo bij elkaar.
+    #[serde(default)]
+    pub group: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +58,7 @@ pub struct Store {
 impl Store {
     fn read<T: DeserializeOwned + Default>(&self, name: &str) -> io::Result<T> {
         match fs::read(self.folder.join(name)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
             Err(error) => Err(error),
         }
@@ -99,6 +102,19 @@ impl Store {
         self.read("folders.json")
     }
 
+    /// De lijst met eigen mappen is alleen een lijst met plekken om te kijken. Is hij kapot, dan zetten we hem
+    /// opzij en beginnen we leeg. Anders zou de app nooit meer kunnen scannen.
+    pub fn repair_folders(&self) {
+        if self.folders().is_err_and(|e| e.kind() == io::ErrorKind::InvalidData) {
+            let _ = fs::rename(self.folder.join("folders.json"), self.folder.join("folders.damaged.json"));
+        }
+    }
+
+    /// Waar een bestand staat, voor in een foutmelding.
+    pub fn place(&self, name: &str) -> String {
+        self.folder.join(name).to_string_lossy().into_owned()
+    }
+
     pub fn save_folders(&self, folders: &[PathBuf]) -> io::Result<()> {
         self.write("folders.json", &folders)
     }
@@ -134,6 +150,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_folder_list_is_set_aside_and_a_good_one_stays() {
+        let store = Store { folder: std::env::temp_dir().join(format!("cleanup-folders-{}", std::process::id())) };
+        store.save_folders(&["c:\\a".into()]).unwrap();
+        store.repair_folders();
+        let good = store.folders().unwrap().len();
+        fs::write(store.folder.join("folders.json"), "[\"c:").unwrap();
+        store.repair_folders();
+        let (after, aside) = (store.folders().unwrap().len(), store.folder.join("folders.damaged.json").exists());
+        fs::remove_dir_all(&store.folder).unwrap();
+        assert_eq!((good, after, aside), (1, 0, true));
+    }
 
     #[test]
     fn a_broken_file_is_an_error_and_a_missing_one_is_empty() {

@@ -1,6 +1,7 @@
 mod caches;
 mod custom;
 mod facts;
+mod icon;
 mod judge;
 mod menu;
 mod names;
@@ -12,13 +13,17 @@ mod update;
 
 use judge::{Area, Label, Reason, reason};
 use names::normal;
-use remove::{Logged, MANY_BYTES, MANY_FOLDERS, Outcome};
+use remove::{Logged, MANY_BYTES, MANY_FOLDERS, Emptied, Outcome, Seen, Waiting};
 use scan::{Found, Report};
 use std::{path::PathBuf, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
 use store::Store;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use windows::{
+    Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW},
+    core::{HSTRING, w},
+};
 
 /// De laatste uitslag. Het venster kan alleen iets doen met mappen die hierin staan.
 type Last = Mutex<Report>;
@@ -26,6 +31,10 @@ type Last = Mutex<Report>;
 /// Eén ding tegelijk: niet scannen terwijl er iets naar de prullenbak gaat.
 #[derive(Default)]
 struct Busy(tauri::async_runtime::Mutex<()>);
+
+/// Wat het venster laatst van de prullenbak liet zien. Alleen dat mag definitief weg.
+#[derive(Default)]
+struct Shown(Mutex<Vec<Seen>>);
 
 /// Er wordt nu iets verplaatst. Dan kan het venster niet dicht.
 #[derive(Default)]
@@ -44,7 +53,7 @@ async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, fol
     let _busy = lock.0.try_lock().map_err(busy)?;
     let window = app.clone();
     let report = work(move || -> Result<Report, Reason> {
-        let kept = window.state::<Store>().kept().map_err(|_| reason("keepUnreadable", ""))?;
+        let kept = window.state::<Store>().kept().map_err(|_| reason("keepUnreadable", window.state::<Store>().place("keep.json")))?;
         // Alleen mappen die via "Add folder" in de lijst zijn gekomen.
         let known = window.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))?;
         let folders: Vec<PathBuf> = known.into_iter().filter(|f| folders.contains(f)).collect();
@@ -97,7 +106,7 @@ fn change_kept(app: &AppHandle, path: PathBuf, keep: bool) -> Result<(), Reason>
     let mut last = last.lock().unwrap();
     let found = last.found.iter_mut().find(|f| f.path == path).ok_or(reason("notListed", ""))?;
     let store = app.state::<Store>();
-    let mut kept = store.kept().map_err(|_| reason("keepUnreadable", ""))?;
+    let mut kept = store.kept().map_err(|_| reason("keepUnreadable", store.place("keep.json")))?;
     let name = normal(&path.to_string_lossy());
     kept.retain(|k| *k != name);
     if keep {
@@ -186,6 +195,50 @@ async fn bin_room() -> Result<u64, Reason> {
 }
 
 #[tauri::command]
+async fn bin_fill() -> Result<(u64, u64), Reason> {
+    work(remove::fill).await?
+}
+
+#[tauri::command]
+async fn bin_icons() -> Result<Option<[icon::Picture; 2]>, Reason> {
+    work(icon::recycle_bin).await
+}
+
+#[tauri::command]
+async fn bin_contents(app: AppHandle, lock: State<'_, Busy>) -> Result<Vec<Waiting>, Reason> {
+    let _busy = lock.0.try_lock().map_err(busy)?;
+    let window = app.clone();
+    let seen = work(move || remove::look_in_bin(&window.state::<Store>())).await??;
+    let waiting = seen.iter().map(Into::into).collect();
+    *app.state::<Shown>().0.lock().unwrap() = seen;
+    Ok(waiting)
+}
+
+/// `others`: ook wat niet door CleanUp is weggegooid. De vraag vooraf laat dat apart zien.
+#[tauri::command]
+async fn empty_bin(app: AppHandle, lock: State<'_, Busy>, others: bool) -> Result<Emptied, Reason> {
+    let _busy = lock.0.try_lock().map_err(busy)?;
+    // Eén keer te gebruiken: daarna moet je opnieuw kijken.
+    let seen = std::mem::take(&mut *app.state::<Shown>().0.lock().unwrap());
+    let moving = &app.state::<Moving>().0;
+    moving.store(true, Ordering::SeqCst);
+    let window = app.clone();
+    let result = work(move || {
+        remove::empty_bin(&seen, others, |done, total| {
+            let _ = window.emit("restoring", (done, total));
+        })
+    })
+    .await;
+    moving.store(false, Ordering::SeqCst);
+    result?
+}
+
+#[tauri::command]
+fn open_bin() -> Result<(), Reason> {
+    std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn().map(drop).map_err(|e| reason("failed", e.to_string()))
+}
+
+#[tauri::command]
 async fn get_log(app: AppHandle) -> Result<Vec<Logged>, Reason> {
     work(move || remove::log(&app.state::<Store>())).await?
 }
@@ -219,7 +272,18 @@ async fn install_update(app: AppHandle, lock: State<'_, Busy>) -> Result<(), Rea
     update::install(&app).await
 }
 
+/// Gaat er iets zo mis dat de app moet stoppen, dan zeggen we waarom. Anders verdwijnt hij zonder uitleg.
+fn explain_crashes() {
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info.payload();
+        let cause = payload.downcast_ref::<String>().map(String::as_str).or(payload.downcast_ref::<&str>().copied()).unwrap_or("unknown");
+        let text = HSTRING::from(format!("CleanUp has to close because of an error:\n\n{cause}\n\nWhat you removed is in the Recycle Bin, unless you emptied it."));
+        unsafe { MessageBoxW(None, &text, w!("CleanUp"), MB_ICONERROR | MB_SETFOREGROUND) };
+    }));
+}
+
 pub fn run() {
+    explain_crashes();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -234,12 +298,15 @@ pub fn run() {
         .setup(|app| {
             // Met CLEANUP_DATA kun je testen zonder je eigen logboek te raken.
             let folder = std::env::var_os("CLEANUP_DATA").map(PathBuf::from).map_or_else(|| app.path().app_data_dir(), Ok)?;
-            app.manage(Store { folder });
+            let store = Store { folder };
+            store.repair_folders();
+            app.manage(store);
             menu::add(app.handle())?;
             Ok(())
         })
         .manage(Last::default())
         .manage(Busy::default())
+        .manage(Shown::default())
         .manage(Moving::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
@@ -249,7 +316,7 @@ pub fn run() {
                 let _ = window.emit("wait", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, bin_room, get_log, restore, find_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, bin_room, bin_fill, bin_icons, bin_contents, empty_bin, open_bin, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
         .expect("CleanUp could not start");
 }

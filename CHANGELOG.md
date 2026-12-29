@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.0 (2026-12-29)
+
+- New button "Overview": everything you removed, grouped per click, newest first. Restore a whole group with one button
+- Overview shows how much is still in the Recycle Bin, and has a button that opens it
+- New button "Empty Recycle Bin", with the icon of Windows itself. You first see what is in it and what CleanUp didn't put there, and you can choose to keep that part
+- A small bar under that button shows how full the Recycle Bin is. It turns red from 90%
+- New chart on the left: how much space each kind takes, and the total. Click a color to see what is in it
+- Fixed: CleanUp could open without ever scanning when something it remembered was damaged or came from another version
+- A damaged list of your own folders is now set aside instead of blocking every scan
+- When something goes wrong you now see the real cause, also when CleanUp can't start at all
+
 ## v0.6.0 (2026-12-29)
 
 - New button "Quick clean": one click removes everything CleanUp is sure about. That is caches, old temporary files, and leftovers of programs that are gone and haven't changed for 90 days

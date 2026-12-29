@@ -12,6 +12,11 @@
   --pick: light-dark(#cce8ff, #17466b);
   --button: light-dark(#e1e1e1, #333333);
   --info: light-dark(#fff8d6, #3b3413);
+  --cache: light-dark(#257de0, #338ced);
+  --temp: light-dark(#f47230, #e76624);
+  --leftover: light-dark(#00b894, #00a888);
+  --doubt: light-dark(#f2a600, #d28e05);
+  --kept: light-dark(#ee7fac, #e24d8b);
   font: 12px/1.35 "Segoe UI", Tahoma, sans-serif;
   color: var(--ink);
   background: var(--face);
@@ -33,7 +38,17 @@ input[type="checkbox"] { flex: none; width: 13px; height: 13px; margin: 0; accen
 #toolbar { flex: none; display: flex; align-items: stretch; gap: 1px; padding: 3px 4px; border-bottom: 1px solid var(--line); }
 #toolbar button { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 74px; padding: 4px 8px 3px; border-color: transparent; background: none; white-space: nowrap; }
 #toolbar button:hover:enabled { border-color: var(--hot-line); background: var(--hot); }
+#toolbar [aria-pressed="true"] { border-color: var(--hot-line); background: var(--pick); }
 #toolbar svg { width: 30px; height: 30px; }
+/* Dit icoon is kleiner, zodat het balkje eronder past en de balk even hoog blijft. */
+#toolbar #empty-bin svg, #empty-bin canvas { width: 20px; height: 20px; margin: -1px 0; }
+#empty-bin:disabled canvas { filter: grayscale(1); opacity: 0.4; }
+#fill { display: flex; align-items: center; gap: 4px; height: 10px; visibility: hidden; }
+#fill.known { visibility: visible; }
+#fill i { width: 52px; height: 7px; border: 1px solid var(--edge); background: var(--window); }
+#fill b { display: block; height: 100%; background: light-dark(#0067c0, #4c9be0); }
+#fill.full b { background: light-dark(#c8323c, #e5555f); }
+#fill small { font-size: 10px; line-height: 10px; font-variant-numeric: tabular-nums; }
 #toolbar button:disabled svg { filter: grayscale(1); opacity: 0.4; }
 #toolbar hr { width: 1px; height: auto; margin: 3px 5px; border: 0; background: var(--line); }
 
@@ -51,6 +66,30 @@ legend { width: 100%; padding: 4px 7px; border-bottom: 1px solid var(--line); ba
 #own label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #own button { min-width: 24px; padding: 0; border: 0; background: none; font-size: 15px; line-height: 1; }
 #places p { margin: 6px 7px; color: var(--muted); }
+
+#pie svg { display: block; width: 116px; height: 116px; margin: 8px auto 4px; }
+#pie circle { fill: none; stroke-width: 17; cursor: pointer; }
+#pie text { fill: var(--ink); font-size: 15px; font-weight: 600; text-anchor: middle; }
+#pie text + text { fill: var(--muted); font-size: 11px; font-weight: 400; }
+#pie button { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 7px; border: 0; background: none; text-align: left; }
+#pie button:hover:enabled { background: var(--hot); }
+#pie i { flex: none; width: 11px; height: 11px; }
+#pie button span { flex: 1; }
+#pie b { font-weight: 400; font-variant-numeric: tabular-nums; }
+
+#overview { flex: 1; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--edge); background: var(--window); }
+#overview header { flex: none; display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--face); }
+#overview header button { flex: none; }
+#overview header div { flex: 1; }
+#overview h2, #overview h3 { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+#overview p { margin: 2px 0 0; color: var(--muted); }
+#groups { flex: 1; min-height: 0; padding: 8px 10px; overflow: auto; }
+#groups article { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); }
+#groups article + article { margin-top: 7px; }
+#groups ul { grid-column: 1 / -1; margin: 6px 0 0; padding: 0; list-style: none; }
+#groups li { display: flex; gap: 12px; padding: 1px 0; }
+#groups li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+#groups details { grid-column: 1 / -1; margin-top: 3px; }
 
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #tabs { flex: none; display: flex; padding-left: 2px; }

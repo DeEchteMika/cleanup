@@ -67,6 +67,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 ## Veiligheid bij weggooien
 
 - Niets is vooraf aangevinkt.
+- Definitief verwijderen kan alleen met "Empty Recycle Bin". De vraag laat apart zien wat niet van CleanUp komt, en dat kun je laten liggen. Nooit gaat er iets weg wat niet eerst in de vraag stond.
 - Quick clean neemt alleen mee wat Rust zelf zeker genoeg vindt (`judge::sure`): caches, oude Temp, lege mappen, en resten met bewijs die 90 dagen niet gewijzigd zijn. Nooit twijfel, nooit uit eigen mappen.
 - Caches komen uit een vaste lijst met precieze plekken (`caches.rs`). Een map die toevallig Cache heet telt niet. Service Worker, IndexedDB en cookies blijven staan.
 - Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
@@ -95,7 +96,8 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.5.2: selecteren gerepareerd**: Select all en Select none in elk tabblad op dezelfde plek
 - [x] **v0.5.3: Select all in elk tabblad**
 - [x] **v0.6: Quick clean en caches**: één klik voor alles wat zeker is; caches uit een vaste lijst
-- [ ] **v0.7: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
-- [ ] **v0.8: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
+- [x] **v0.7: Overview en cirkel**: weggegooid per klik, terugzetten per groep; cirkel met de verdeling; openen gaat altijd goed, ook als er iets kapot is onthouden
+- [ ] **v0.8: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
+- [ ] **v0.9: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

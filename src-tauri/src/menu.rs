@@ -20,7 +20,7 @@ pub fn add(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &Submenu::with_items(app, "&File", true, &[&item("scan", "&Scan\tF5")?, &item("quick", "&Quick clean…")?, &item("add", "&Add folder…")?, &line()?, &item("quit", "E&xit\tAlt+F4")?])?,
+            &Submenu::with_items(app, "&File", true, &[&item("scan", "&Scan\tF5")?, &item("quick", "&Quick clean…")?, &item("add", "&Add folder…")?, &line()?, &item("empty", "&Empty Recycle Bin…")?, &line()?, &item("quit", "E&xit\tAlt+F4")?])?,
             &Submenu::with_items(
                 app,
                 "F&older",
@@ -33,7 +33,7 @@ pub fn add(app: &AppHandle) -> tauri::Result<()> {
                     &item("trash", "&Remove…\tDel")?,
                 ],
             )?,
-            &Submenu::with_items(app, "&View", true, &[&themes[0], &themes[1], &themes[2], &line()?, &item("log", "&Log")?])?,
+            &Submenu::with_items(app, "&View", true, &[&themes[0], &themes[1], &themes[2], &line()?, &item("overview", "&Overview")?, &item("log", "Lo&g")?])?,
             &Submenu::with_items(app, "&Help", true, &[&item("update", "Check for &updates")?, &item("about", "&About CleanUp")?])?,
         ],
     )?;

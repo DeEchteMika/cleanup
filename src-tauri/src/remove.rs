@@ -1,4 +1,4 @@
-//! Weggooien en terugzetten. Dit is de enige plek in de app die iets van zijn plaats haalt.
+//! Weggooien, terugzetten en de prullenbak legen. Dit is de enige plek in de app die iets van zijn plaats haalt.
 //!
 //! Alles gaat naar de prullenbak met `trash`, dat vanaf versie 5.4.2 alleen `RecycleItem` gebruikt:
 //! kan iets niet in de prullenbak, dan blijft het staan in plaats van definitief te verdwijnen.
@@ -162,10 +162,15 @@ impl Bin {
     }
 }
 
-/// Hoeveel er nog bij past in de prullenbak van de schijf waar AppData op staat.
-pub fn room() -> Result<u64, Reason> {
+/// Hoe vol de prullenbak is van de schijf waar AppData op staat: gebruikt, en hoeveel erin mag.
+pub fn fill() -> Result<(u64, u64), Reason> {
     let bin = Bin::of(&place(Area::Local).ok_or(reason("binUnknown", ""))?)?;
-    Ok(bin.room.saturating_sub(bin.used))
+    Ok((bin.used, bin.room))
+}
+
+/// Hoeveel er nog bij past.
+pub fn room() -> Result<u64, Reason> {
+    fill().map(|(used, room)| room.saturating_sub(used))
 }
 
 pub fn now() -> i64 {
@@ -181,11 +186,18 @@ fn check(found: &Found, root: &Path, confirmed: bool, facts: &Facts) -> Result<(
     free(&found.path)
 }
 
+/// Bij welke klik dit hoort, en of het in het logboek één regel wordt.
+#[derive(Clone, Copy)]
+struct Run {
+    group: i64,
+    batch: Option<i64>,
+}
+
 /// Schrijft op wat er gaat gebeuren, en doet het dan pas. Lukt het opschrijven niet, dan gebeurt er niets.
 /// Waar het in de prullenbak terechtkomt, zoekt `log` later op.
-fn move_all(chosen: &[&Found], store: &Store, batch: Option<i64>) -> Result<Vec<Result<(), Reason>>, Reason> {
+fn move_all(chosen: &[&Found], store: &Store, run: Run) -> Result<Vec<Result<(), Reason>>, Reason> {
     let no_log = |_| reason("noLog", "");
-    let mut log = store.log().map_err(no_log)?;
+    let mut log = store.log().map_err(|_| reason("logUnreadable", store.place("log.json")))?;
     let first = log.len();
     let next = log.iter().map(|e| e.id).max().unwrap_or(0) + 1;
     log.extend(chosen.iter().zip(next..).map(|(found, id)| Entry {
@@ -199,7 +211,8 @@ fn move_all(chosen: &[&Found], store: &Store, batch: Option<i64>) -> Result<Vec<
         why: found.reasons.iter().map(Into::into).collect(),
         state: State::Started,
         trash: None,
-        batch,
+        batch: run.batch,
+        group: Some(run.group),
     }));
     store.save_log(&log).map_err(no_log)?;
 
@@ -242,18 +255,18 @@ pub fn to_bin(chosen: &[(Found, bool)], quick: bool, store: &Store, progress: im
     let loose = |found: &Found| matches!(found.area, Area::Temp | Area::Cache);
     let mut out: Vec<Outcome> = Vec::new();
     for same in chosen.chunk_by(|a, b| a.0.area == b.0.area) {
-        let batch = (quick || loose(&same[0].0)).then_some(start);
+        let run = Run { group: start, batch: (quick || loose(&same[0].0)).then_some(start) };
         for group in same.chunks(if same[0].0.area == Area::Temp { GROUP } else { 1 }) {
             progress(out.len(), chosen.len());
             if let [(found, confirmed)] = group
                 && found.area == Area::Cache
             {
-                out.push(cache_to_bin(found, *confirmed, store, batch));
+                out.push(cache_to_bin(found, *confirmed, store, run));
                 continue;
             }
             // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
             let root = |found: &Found| if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
-            out.extend(group_to_bin(group, |found, confirmed| check(found, &root(found)?, confirmed, &facts), store, batch));
+            out.extend(group_to_bin(group, |found, confirmed| check(found, &root(found)?, confirmed, &facts), store, run));
         }
     }
     out
@@ -261,7 +274,7 @@ pub fn to_bin(chosen: &[(Found, bool)], quick: bool, store: &Store, progress: im
 
 /// Een cache verandert steeds, dus daar vergelijken we niet met de scan. Wel moet hij nog in de vaste lijst staan.
 /// De map zelf blijft; alleen de inhoud gaat weg.
-fn cache_to_bin(found: &Found, confirmed: bool, store: &Store, batch: Option<i64>) -> Outcome {
+fn cache_to_bin(found: &Found, confirmed: bool, store: &Store, run: Run) -> Outcome {
     let outcome = |bytes, left, full, refused| Outcome { path: found.path.clone(), name: found.name.clone(), bytes, left, full, refused };
     let ready = || -> Result<Vec<(Found, bool)>, Reason> {
         may(found, confirmed)?;
@@ -294,7 +307,7 @@ fn cache_to_bin(found: &Found, confirmed: bool, store: &Store, batch: Option<i64
         }
         free(&part.path)
     };
-    let results: Vec<Outcome> = parts.chunks(GROUP).flat_map(|group| group_to_bin(group, safe, store, batch)).collect();
+    let results: Vec<Outcome> = parts.chunks(GROUP).flat_map(|group| group_to_bin(group, safe, store, run)).collect();
     let bytes = results.iter().filter(|o| o.refused.is_none()).map(|o| o.bytes).sum();
     let left = results.iter().filter(|o| o.refused.is_some()).count();
     let full = results.iter().any(|o| o.refused.as_ref().is_some_and(|r| r.kind == "binFull"));
@@ -303,13 +316,13 @@ fn cache_to_bin(found: &Found, confirmed: bool, store: &Store, batch: Option<i64
     outcome(if refused.is_some() { found.bytes.unwrap_or(0) } else { bytes }, left, full, refused)
 }
 
-fn group_to_bin(group: &[(Found, bool)], check: impl Fn(&Found, bool) -> Result<(), Reason>, store: &Store, batch: Option<i64>) -> Vec<Outcome> {
+fn group_to_bin(group: &[(Found, bool)], check: impl Fn(&Found, bool) -> Result<(), Reason>, store: &Store, run: Run) -> Vec<Outcome> {
     let checked: Vec<Result<(), Reason>> = group.iter().map(|(found, confirmed)| check(found, *confirmed)).collect();
     let fine: Vec<&Found> = group.iter().zip(&checked).filter(|(_, c)| c.is_ok()).map(|((found, _), _)| found).collect();
     // Samen moeten ze in de prullenbak passen. Eén keer vragen per groepje, want Windows doet daar lang over.
     let bytes = fine.iter().filter_map(|f| f.bytes).sum();
     let room = |found: &&Found| if Bin::of(&found.path)?.fits(bytes) { Ok(()) } else { Err(reason("binFull", "")) };
-    let moved = fine.first().map_or(Ok(()), room).and_then(|()| if fine.is_empty() { Ok(vec![]) } else { move_all(&fine, store, batch) });
+    let moved = fine.first().map_or(Ok(()), room).and_then(|()| if fine.is_empty() { Ok(vec![]) } else { move_all(&fine, store, run) });
     let mut moved = match moved {
         Ok(results) => results,
         Err(problem) => vec![Err(problem); fine.len()],
@@ -334,7 +347,7 @@ pub struct Logged {
 }
 
 pub fn log(store: &Store) -> Result<Vec<Logged>, Reason> {
-    let mut log = store.log().map_err(|_| reason("logUnreadable", ""))?;
+    let mut log = store.log().map_err(|_| reason("logUnreadable", store.place("log.json")))?;
     let bin = if log.is_empty() { Vec::new() } else { trash::os_limited::list().map_err(|_| reason("binUnknown", ""))? };
     let ids: HashSet<String> = bin.iter().map(|item| item.id.to_string_lossy().into_owned()).collect();
     // Net weggegooid, of de laptop viel daarbij uit: de prullenbak weet hoe het afliep.
@@ -367,7 +380,7 @@ pub fn log(store: &Store) -> Result<Vec<Logged>, Reason> {
 
 /// Zet terug wat bij deze nummers in het logboek hoort.
 pub fn restore(store: &Store, ids: &[u64], progress: impl Fn(usize, usize)) -> Result<Vec<Outcome>, Reason> {
-    let mut log = store.log().map_err(|_| reason("logUnreadable", ""))?;
+    let mut log = store.log().map_err(|_| reason("logUnreadable", store.place("log.json")))?;
     let bin = trash::os_limited::list().map_err(|_| reason("binUnknown", ""))?;
     let mut bin: HashMap<String, trash::TrashItem> = bin.into_iter().map(|item| (item.id.to_string_lossy().into_owned(), item)).collect();
     let mut out = Vec::new();
@@ -379,6 +392,71 @@ pub fn restore(store: &Store, ids: &[u64], progress: impl Fn(usize, usize)) -> R
     }
     store.save_log(&log).map_err(|_| reason("noLog", ""))?;
     Ok(out)
+}
+
+/// Eén ding in de prullenbak zoals het venster het heeft laten zien. Alleen dat mag daarna definitief weg.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    id: String,
+    path: String,
+    deleted: i64,
+    bytes: u64,
+    /// Door CleanUp weggegooid. De rest is van jezelf of van een ander programma.
+    own: bool,
+}
+
+#[derive(Serialize)]
+pub struct Waiting {
+    path: String,
+    bytes: u64,
+    own: bool,
+}
+
+impl From<&Seen> for Waiting {
+    fn from(seen: &Seen) -> Self {
+        Waiting { path: seen.path.clone(), bytes: seen.bytes, own: seen.own }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Emptied {
+    count: usize,
+    bytes: u64,
+    left: usize,
+}
+
+/// Wat er in de prullenbak ligt, en wat daarvan volgens het logboek van CleanUp komt.
+pub fn look_in_bin(store: &Store) -> Result<Vec<Seen>, Reason> {
+    // Eerst het logboek bijwerken, zodat ook wat net is weggegooid herkend wordt.
+    let own: HashMap<String, String> = log(store)?.into_iter().filter(|l| l.can_restore).filter_map(|l| Some((l.entry.trash?, normal(&l.entry.path.to_string_lossy())))).collect();
+    let bin = trash::os_limited::list().map_err(|_| reason("binUnknown", ""))?;
+    Ok(bin
+        .into_iter()
+        .map(|item| {
+            let (id, path) = (item.id.to_string_lossy().into_owned(), item.original_path().to_string_lossy().into_owned());
+            let own = own.get(&id).is_some_and(|p| *p == normal(&path));
+            Seen { bytes: measure(Path::new(&id)).bytes, deleted: item.time_deleted, id, path, own }
+        })
+        .collect())
+}
+
+/// Verwijdert definitief. Alleen wat in `seen` staat en nu nog precies hetzelfde in de prullenbak ligt;
+/// wat er intussen bij kwam, blijft liggen. Zonder `others` alleen wat CleanUp er zelf in deed.
+pub fn empty_bin(seen: &[Seen], others: bool, progress: impl Fn(usize, usize)) -> Result<Emptied, Reason> {
+    let list = || trash::os_limited::list().map_err(|_| reason("binUnknown", ""));
+    let wanted: HashMap<&str, &Seen> = seen.iter().filter(|s| s.own || others).map(|s| (s.id.as_str(), s)).collect();
+    let items: Vec<trash::TrashItem> = list()?
+        .into_iter()
+        .filter(|item| wanted.get(&*item.id.to_string_lossy()).is_some_and(|s| s.deleted == item.time_deleted && s.path == item.original_path().to_string_lossy()))
+        .collect();
+    for (at, group) in items.chunks(50).enumerate() {
+        progress(at * 50, items.len());
+        // Mislukt een groepje, dan gaat de rest door. Hieronder tellen we wat er echt weg is.
+        let _ = trash::os_limited::purge_all(group);
+    }
+    let still: HashSet<String> = list()?.iter().map(|item| item.id.to_string_lossy().into_owned()).collect();
+    let (left, gone): (Vec<_>, Vec<_>) = items.iter().map(|item| item.id.to_string_lossy().into_owned()).partition(|id| still.contains(id));
+    Ok(Emptied { count: gone.len(), bytes: gone.iter().map(|id| wanted[id.as_str()].bytes).sum(), left: left.len() })
 }
 
 fn put_back(entry: &mut Entry, item: Option<trash::TrashItem>) -> Result<(), Reason> {
@@ -426,7 +504,7 @@ mod tests {
     }
 
     fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
-        let out = group_to_bin(&[(found.clone(), confirmed)], |f, c| check(f, root, c, facts), store, None);
+        let out = group_to_bin(&[(found.clone(), confirmed)], |f, c| check(f, root, c, facts), store, Run { group: 1, batch: None });
         out[0].refused.clone().map_or(Ok(()), Err)
     }
 
@@ -586,24 +664,66 @@ mod tests {
             .collect();
         // Net gemaakt, dus nog in gebruik: niets gaat weg.
         let refused = |out: &[Outcome]| out.iter().map(|o| o.refused.as_ref().map_or("ok", |r| r.kind)).collect::<Vec<_>>();
-        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1))), ["notAllowed"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) })), ["notAllowed"; 5]);
         let group: Vec<(Found, bool)> = group.into_iter().map(|(f, c)| (Found { area: Area::Local, ..f }, c)).collect();
         // Buiten Temp kan een los bestand nooit weg.
         let group: Vec<_> = group.into_iter().map(|(f, c)| (Found { label: Label::Doubt, ..f }, c)).collect();
-        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1))), ["moved"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) })), ["moved"; 5]);
         age(&paths);
         let group: Vec<_> = paths.iter().map(|p| (look_again(&found(Area::Temp, p, Label::Doubt), &Facts::default()), false)).collect();
         assert!(group.iter().all(|(f, _)| f.label == Label::Leftover));
         let open = fs::File::open(&paths[2]).unwrap();
-        let out = group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1));
+        let out = group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) });
         drop(open);
         assert_eq!(refused(&out), ["ok", "ok", "fileInUse", "ok", "ok"]);
         assert_eq!(paths.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, false, true, false, false]);
         let logged = log(&store).unwrap();
-        assert!(logged.len() == 4 && logged.iter().all(|l| l.can_restore && l.entry.batch == Some(1)));
+        assert!(logged.len() == 4 && logged.iter().all(|l| l.can_restore && l.entry.batch == Some(1) && l.entry.group == Some(1)));
         let out = restore(&store, &[1, 2, 3, 4], |_, _| {}).unwrap();
         assert_eq!(refused(&out), ["ok"; 4]);
         assert!(paths.iter().all(|p| fs::read(p).unwrap() == b"abc"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Alleen met nepbestanden. De lijst met wat weg mag, wordt hier altijd eerst tot die bestanden beperkt.
+    #[test]
+    #[ignore = "verwijdert zijn eigen nepbestanden definitief uit de echte prullenbak"]
+    fn emptying_takes_only_what_was_shown() {
+        let root = sandbox("legen");
+        let store = Store { folder: root.join("data") };
+        let paths: Vec<PathBuf> = ["eigen.tmp", "vreemd.tmp", "later.tmp"].iter().map(|n| root.join(n)).collect();
+        paths.iter().for_each(|p| fs::write(p, "abc").unwrap());
+        age(&paths);
+        let own = look_again(&found(Area::Temp, &paths[0], Label::Doubt), &Facts::default());
+        assert_eq!(kind(one(&own, &root, false, &Facts::default(), &store)), "ok");
+        trash::delete(&paths[1]).unwrap();
+        let mine = |seen: Vec<Seen>| seen.into_iter().filter(|s| normal(&s.path).starts_with(&normal(&root.to_string_lossy()))).collect::<Vec<_>>();
+        let names = |seen: &[Seen]| {
+            let mut names: Vec<(String, bool, u64)> = seen.iter().map(|s| (s.path.rsplit('\\').next().unwrap().to_string(), s.own, s.bytes)).collect();
+            names.sort();
+            names
+        };
+        let all = look_in_bin(&store).unwrap();
+        // Van alles in de echte prullenbak is alleen ons ene bestand "van CleanUp".
+        assert_eq!(all.iter().filter(|s| s.own).count(), 1);
+        // Andere tests gebruiken de prullenbak ook; wat van hen is, laten we buiten de vergelijking.
+        let foreign: HashSet<String> = all.iter().filter(|s| !s.own && !s.path.contains("cleanup-")).map(|s| s.id.clone()).collect();
+        let seen = mine(all);
+        assert_eq!(names(&seen), [("eigen.tmp".into(), true, 3), ("vreemd.tmp".into(), false, 3)]);
+        trash::delete(&paths[2]).unwrap();
+        // Zonder vinkje: alleen het eigen bestand.
+        let done = empty_bin(&seen, false, |_, _| {}).unwrap();
+        assert_eq!((done.count, done.bytes, done.left), (1, 3, 0));
+        let now = look_in_bin(&store).unwrap();
+        let ids: HashSet<String> = now.iter().map(|s| s.id.clone()).collect();
+        assert!(foreign.is_subset(&ids));
+        assert_eq!(names(&mine(now)), [("later.tmp".into(), false, 3), ("vreemd.tmp".into(), false, 3)]);
+        assert!(!log(&store).unwrap()[0].can_restore);
+        // Met vinkje: ook het vreemde bestand, maar niet wat er later bij kwam.
+        assert_eq!(empty_bin(&seen, true, |_, _| {}).unwrap().count, 1);
+        let rest = mine(look_in_bin(&store).unwrap());
+        assert_eq!(names(&rest), [("later.tmp".into(), false, 3)]);
+        assert_eq!(empty_bin(&rest, true, |_, _| {}).unwrap().count, 1);
         fs::remove_dir_all(&root).unwrap();
     }
 
