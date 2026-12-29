@@ -169,15 +169,25 @@ function tableRow(row) {
 
 // Bij All en Not sure niet: daar moet je per map kijken.
 const EASY = ["leftover", "temp"];
+const ONLY = "Select all works in the tabs Leftovers and Temporary";
 const pickable = () => (EASY.includes(tab) ? rowsOf(tab).filter((f) => !blocked(f)) : []);
 
-/** Alles in dit tabblad aan, of weer uit als alles al aan staat. */
 function selectAll() {
-  const rows = pickable();
-  if (working || !rows.length) return;
-  const on = !rows.every((f) => chosen.has(f.path));
-  for (const f of rows) on ? chosen.add(f.path) : chosen.delete(f.path);
-  for (const tr of $("tbody").children) tr.querySelector("input").checked = chosen.has(tr.dataset.key);
+  if (working) return;
+  if (isFolder() && !EASY.includes(tab)) return say(ONLY);
+  for (const f of pickable()) chosen.add(f.path);
+  tickBoxes();
+}
+
+/** Wist de hele keuze, ook die in andere tabbladen. */
+function selectNone() {
+  if (working) return;
+  chosen.clear();
+  tickBoxes();
+}
+
+function tickBoxes() {
+  if (isFolder()) for (const tr of $("tbody").children) tr.querySelector("input").checked = chosen.has(tr.dataset.key);
   totals();
 }
 
@@ -293,12 +303,13 @@ function buttons() {
   $("#open").disabled = working || !fresh || !row || row.label === "ghosts";
   $("#keep").disabled = working || !fresh || !row || !["leftover", "doubt"].includes(row.label);
   $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
-  $("#trash").disabled = working || !chosen.size;
+  // In Log en Broken entries zie je niet wat er gekozen is.
+  $("#trash").disabled = working || !chosen.size || !isFolder();
   const all = pickable();
   $("#picks").hidden = !isFolder() || !report;
-  $("#all").hidden = !EASY.includes(tab);
-  $("#all").disabled = working || !all.length;
-  $("#all").textContent = all.length && all.every((f) => chosen.has(f.path)) ? "Select none" : "Select all";
+  $("#all").disabled = working || all.every((f) => chosen.has(f.path));
+  $("#all").title = EASY.includes(tab) ? "" : ONLY;
+  $("#none").disabled = working || !chosen.size;
   if ($("#restore")) $("#restore").disabled = working;
 }
 
@@ -369,7 +380,7 @@ function confirmed(rows) {
 
 async function trash() {
   const rows = picked();
-  if (working || !rows.length) return;
+  if ($("#trash").disabled || !rows.length) return;
   const answer = await confirmed(rows);
   if (!answer) return;
   await busy("Checking everything once more…", async () => {
@@ -479,14 +490,12 @@ const ACTIONS = {
   trash: run(trash),
   all: selectAll,
   log: run(() => !working && go("log")),
-  clear: run(() => {
-    chosen.clear();
-    show();
-  }),
+  clear: selectNone,
+  none: selectNone,
   update: () => $("#find-update").click(),
   about: () => message($("#version").textContent, el("p", { textContent: "Finds leftovers of uninstalled programs. You choose what goes, and everything goes to the Recycle Bin." }), el("p", { textContent: "Locations of saved games: Ludusavi Manifest (MIT)." })),
 };
-for (const id of ["scan", "add", "open", "keep", "trash", "all"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
+for (const id of ["scan", "add", "open", "keep", "trash", "all", "none"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
 $("#to-log").addEventListener("click", ACTIONS.log);
 listen("menu", ({ payload }) => {
   if (!document.querySelector("dialog[open]")) ACTIONS[payload]?.();

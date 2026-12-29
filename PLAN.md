@@ -90,6 +90,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.4.1: nieuw icoon**: map die verkruimelt in vuurkleuren
 - [x] **v0.5: Temp en openen**: Temp opruimen in een eigen tabblad, scannen bij het openen met intussen de vorige uitslag
 - [x] **v0.5.1: Select all**: knop met het aantal en de grootte erbij, voor Temp en Leftovers; icoon nu een rode map met vuur
+- [x] **v0.5.2: selecteren gerepareerd**: Select all en Select none in elk tabblad op dezelfde plek
 - [ ] **Eén-klik-knop** (wens van de gebruiker, plek in de volgorde nog kiezen): één klik en de app ruimt zelf zo veel mogelijk op, met een zo klein mogelijke kans op schade. Uitgangspunt: alleen "Leftovers" en oude Temp, nooit "Not sure"; alle controles blijven gelden; alles via de prullenbak en als één regel in het logboek, samen terug te zetten. Uitzoeken: welke resten zeker genoeg zijn (bijvoorbeeld meerdere bewijzen en lang niet gewijzigd), en welke caches veilig mee kunnen
 - [ ] **v0.6: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
 - [ ] **v0.7: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen

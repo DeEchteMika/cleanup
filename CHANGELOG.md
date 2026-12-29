@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.2 (2026-12-29)
+
+- Fixed: after Select all in Temporary, you couldn't undo your selection in the other tabs. "Select all" and "Select none" are now two buttons in the same place in every tab with folders
+- "Select none" now clears everything you selected, also in other tabs
+- Fixed: Remove was available in the tabs Log and Broken entries, where you can't see what you selected
+
 ## v0.5.1 (2026-12-29)
 
 - New button "Select all" (or Ctrl+A) in the tabs Temporary and Leftovers. It replaces the small box at the top of the Temporary list
