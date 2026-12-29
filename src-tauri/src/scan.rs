@@ -1,0 +1,269 @@
+//! Loopt de gekozen plekken langs. Leest alleen en volgt geen links naar andere mappen.
+
+use crate::{
+    facts::{Facts, Ghost},
+    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, keep, protected},
+    names::{normal, squash},
+    remove::allowed,
+    saves::game_in,
+};
+use serde::Serialize;
+use std::{
+    fs,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::SystemTime,
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Found {
+    pub area: Area,
+    pub name: String,
+    pub path: PathBuf,
+    pub label: Label,
+    pub reasons: Vec<Reason>,
+    /// Alleen gemeten bij resten en twijfel; de rest blijft toch staan.
+    pub bytes: Option<u64>,
+    pub files: Option<u64>,
+    pub age: Option<u64>,
+    /// Jij hebt gezegd: altijd houden.
+    pub kept: bool,
+    /// Mag deze versie hier iets weggooien?
+    pub can_trash: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    pub found: Vec<Found>,
+    pub ghosts: Vec<Ghost>,
+    pub failed: Vec<String>,
+}
+
+pub fn place(area: Area) -> Option<PathBuf> {
+    let from = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    match area {
+        Area::Roaming => from("APPDATA"),
+        Area::Local => from("LOCALAPPDATA"),
+        Area::LocalPrograms => Some(from("LOCALAPPDATA")?.join("Programs")),
+        Area::LocalLow => Some(from("USERPROFILE")?.join(r"AppData\LocalLow")),
+        Area::ProgramData => from("ProgramData"),
+        Area::ProgramFiles => from("ProgramFiles"),
+        Area::ProgramFilesX86 => from("ProgramFiles(x86)"),
+        Area::CommonFiles => from("CommonProgramFiles"),
+    }
+}
+
+const REPARSE: u32 = 0x400;
+
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & REPARSE != 0
+}
+
+/// Mapnamen en bestanden die op iets persoonlijks wijzen.
+fn personal(name: &str, folder: bool) -> bool {
+    if folder {
+        // "Saved Games", "SAVEDGAMES" en "save_games" zijn hetzelfde.
+        // "User Data" is het profiel van een browser; alleen "userdata" is van Steam.
+        if name.eq_ignore_ascii_case("userdata") {
+            return true;
+        }
+        let name = squash(name);
+        // 7656… is het nummer van een Steam-account: daar staan saves in.
+        let steam = name.len() == 17 && name.starts_with("7656") && name.bytes().all(|b| b.is_ascii_digit());
+        return steam
+            || name.contains("savegame")
+            || name.contains("savedgame")
+            || ["save", "saves", "saved", "savedata", "worlds", "screenshots", "documents", "backups", "projects", "recordings", "scenes", "git", "ssh", "wallets"]
+                .contains(&name.as_str());
+    }
+    let name = name.to_lowercase();
+    let ends = [
+        ".sav", ".save", ".sl2", ".kdbx", ".pem", ".key", ".ppk", ".pfx", ".p12", ".ovpn", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".pdf",
+        ".psd", ".pst", ".ost", ".sln", ".blend", ".mp4", ".mkv",
+    ];
+    ends.iter().any(|e| name.ends_with(e))
+        || ["bookmarks", "login data", "logins.json", "key4.db", "places.sqlite", "wallet.dat", "id_rsa", "id_ed25519", "sitemanager.xml"].contains(&name.as_str())
+}
+
+pub fn measure(folder: &Path) -> Contents {
+    let mut contents = Contents::default();
+    let mut newest: Option<SystemTime> = None;
+    let mut todo = vec![folder.to_path_buf()];
+    while let Some(folder) = todo.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            contents.unreadable += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok((entry, meta)) = entry.and_then(|e| e.metadata().map(|m| (e, m))) else {
+                contents.unreadable += 1;
+                continue;
+            };
+            if is_link(&meta) {
+                contents.links += 1;
+                continue;
+            }
+            let name = entry.file_name();
+            if contents.personal.is_none() && personal(&name.to_string_lossy(), meta.is_dir()) {
+                contents.personal = Some(name.to_string_lossy().into_owned());
+            }
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else {
+                contents.files += 1;
+                contents.bytes += meta.len();
+                contents.programs += u64::from(name.to_string_lossy().to_lowercase().ends_with(".exe"));
+                newest = newest.max(meta.modified().ok());
+            }
+        }
+    }
+    // Een datum in de toekomst telt als vandaag.
+    contents.age = newest.map(|t| SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs() / 86_400));
+    contents
+}
+
+struct Candidate {
+    area: Area,
+    label: String,
+    path: PathBuf,
+}
+
+fn candidates(areas: &[Area], failed: &mut Vec<String>) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for &area in areas {
+        let Some(root) = place(area) else { continue };
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    failed.push(root.display().to_string());
+                }
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_dir() || is_link(&meta) {
+                continue;
+            }
+            let label = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            // Binnen Microsoft beoordelen we alleen Edge; de rest is van Windows.
+            let edge = path.join("Edge");
+            if label.eq_ignore_ascii_case("Microsoft") && is_edge(&edge.to_string_lossy()) && edge.is_dir() {
+                out.push(Candidate { area, label: r"Microsoft\Edge".into(), path: edge });
+            }
+            out.push(Candidate { area, label, path });
+        }
+    }
+    out
+}
+
+fn look(candidate: &Candidate, facts: &Facts) -> Found {
+    let path = candidate.path.to_string_lossy();
+    let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
+    let folder = Folder { area: candidate.area, name: &name, path: &path };
+    let stays = (!is_edge(&path) && protected(&name)) || !keep(&folder, facts).is_empty();
+    let contents = if stays { None } else { Some(Contents { game: game_in(candidate.area, &candidate.path), ..measure(&candidate.path) }) };
+    let (label, reasons) = judge(&folder, facts, contents.as_ref().unwrap_or(&Contents::default()));
+    Found {
+        area: candidate.area,
+        name: candidate.label.clone(),
+        path: candidate.path.clone(),
+        label,
+        reasons,
+        bytes: contents.as_ref().map(|c| c.bytes),
+        files: contents.as_ref().map(|c| c.files),
+        age: contents.and_then(|c| c.age),
+        kept: false,
+        can_trash: allowed(candidate.area),
+    }
+}
+
+/// Dezelfde map nog eens beoordelen, vlak voor het weggooien.
+pub fn look_again(found: &Found, facts: &Facts) -> Found {
+    look(&Candidate { area: found.area, label: found.name.clone(), path: found.path.clone() }, facts)
+}
+
+pub fn scan(areas: &[Area], kept: &[String], progress: impl Fn(usize, usize) + Sync) -> Report {
+    let facts = Facts::collect();
+    let mut failed: Vec<String> = facts.failed.iter().map(|f| f.to_string()).collect();
+    let candidates = candidates(areas, &mut failed);
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let found = Mutex::new(Vec::with_capacity(candidates.len()));
+    // Niet meer dan vier tegelijk, zodat de laptop bruikbaar blijft.
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2)).min(4);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut result = look(candidate, &facts);
+                    result.kept = kept.contains(&normal(&candidate.path.to_string_lossy()));
+                    found.lock().unwrap().push(result);
+                    progress(done.fetch_add(1, Ordering::Relaxed) + 1, candidates.len());
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Report { found, ghosts: facts.ghosts(), failed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personal_things() {
+        for name in ["saves", "scenes", "SaveGames", "SAVEDGAMES", "Saved Games", "save_games", "76561190000000000", "Screenshots", ".git"] {
+            assert!(personal(name, true), "{name}");
+        }
+        for name in ["ER0000.sl2", "Bookmarks", "Login Data", "id_rsa", "cv.docx"] {
+            assert!(personal(name, false), "{name}");
+        }
+        assert!(personal("userdata", true) && !personal("User Data", true));
+        assert!(!personal("cache", true));
+        assert!(!personal("data_0", false));
+    }
+
+    #[test]
+    fn measures_without_following_links() {
+        let root = std::env::temp_dir().join(format!("cleanup-test-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(a.join("sub")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("sub/x.bin"), [0; 100]).unwrap();
+        fs::write(b.join("geheim.docx"), [0; 5000]).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(a.join("link")).arg(&b).output().unwrap();
+        let contents = measure(&a);
+        // Alleen onze eigen testmap: eerst de link zelf weg, dan de rest.
+        let _ = fs::remove_dir(a.join("link"));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(made.status.success());
+        assert_eq!((contents.files, contents.bytes, contents.links), (1, 100, 1));
+        assert_eq!(contents.personal, None);
+        assert_eq!(contents.age, Some(0));
+    }
+
+    /// Kijkt naar deze laptop: cargo test laptop -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn laptop() {
+        let start = std::time::Instant::now();
+        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles];
+        let report = scan(&areas, &[], |_, _| {});
+        for label in [Label::Leftover, Label::Doubt, Label::InUse, Label::Protected] {
+            println!("\n== {label:?}");
+            for f in report.found.iter().filter(|f| f.label == label) {
+                let why: Vec<String> = f.reasons.iter().map(|r| format!("{}:{}", r.kind, r.detail)).collect();
+                println!("{:?}\\{} | {} MB | {:?} d | {}", f.area, f.name, f.bytes.unwrap_or(0) / 1_000_000, f.age, why.join("; "));
+            }
+        }
+        println!("\n== Spook {:#?}\nmislukt {:?}\n{:?}", report.ghosts, report.failed, start.elapsed());
+    }
+}

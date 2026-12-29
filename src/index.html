@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CleanUp</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Resten van verwijderde programma's</h1>
+          <p class="muted">Jij kiest wat weg mag. Alles gaat naar de prullenbak.</p>
+        </div>
+        <div class="buttons">
+          <button type="button" id="to-log">Logboek</button>
+          <button type="submit" form="places" id="scan" class="primary">Scannen</button>
+        </div>
+      </header>
+
+      <form id="places">
+        <fieldset>
+          <legend>Waar zoeken?</legend>
+          <label><input type="checkbox" value="roaming,local,localPrograms,localLow" checked /><span>AppData<small>Instellingen en gegevens van programma's</small></span></label>
+          <label><input type="checkbox" value="programData" checked /><span>ProgramData<small>Voor alle gebruikers. Alleen bekijken</small></span></label>
+          <label><input type="checkbox" value="programFiles,programFilesX86,commonFiles" checked /><span>Program Files<small>De programma's zelf. Alleen bekijken</small></span></label>
+        </fieldset>
+      </form>
+
+      <div id="update" class="notice" role="status" hidden>
+        <p id="update-text"></p>
+        <button type="button" id="update-later">Later</button>
+        <button type="button" id="update-now" class="primary">Nu bijwerken</button>
+      </div>
+      <p id="error" class="notice bad" role="alert" hidden></p>
+      <div id="done" class="notice good" role="status" hidden></div>
+      <p id="failed" class="notice" role="status" hidden></p>
+      <div id="busy" role="status" hidden><p id="busy-text"></p><progress id="bar"></progress></div>
+
+      <section id="result" hidden>
+        <div id="tabs" role="group" aria-label="Uitslag filteren"></div>
+        <p id="about" class="muted"></p>
+        <ul id="rows" class="rows"></ul>
+        <p id="nothing" class="muted" hidden>Hier staat niets in.</p>
+        <div id="chosen" hidden>
+          <p id="chosen-text" role="status"></p>
+          <button type="button" id="clear">Niets kiezen</button>
+          <button type="button" id="trash" class="danger">Naar prullenbak…</button>
+        </div>
+      </section>
+
+      <section id="log" hidden>
+        <h2>Logboek</h2>
+        <p class="muted">Terugzetten kan zolang de map nog in de prullenbak staat.</p>
+        <ul id="log-rows" class="rows"></ul>
+        <p id="log-nothing" class="muted" hidden>Je hebt nog niets weggegooid.</p>
+      </section>
+
+      <footer>
+        <span id="version" role="status"></span>
+        <button type="button" id="find-update">Zoeken naar updates</button>
+      </footer>
+    </main>
+
+    <dialog id="confirm" aria-labelledby="confirm-title">
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <ul id="confirm-list"></ul>
+        <label id="confirm-check" hidden><input type="checkbox" /><span></span></label>
+        <div class="buttons">
+          <button value="no" autofocus>Annuleren</button>
+          <button value="yes" id="confirm-yes" class="danger">Naar prullenbak</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,86 @@
+# CleanUp
+
+Een losse Windows-app die resten van verwijderde programma's vindt. De app zoekt en legt uit, jij beslist.
+Techniek: Tauri met Rust, net als Control Center.
+
+**Hoofdregel: bij twijfel blijft het staan.** Een rest missen is niet erg, iets belangrijks weggooien wel.
+
+## Wat scant hij
+
+Je vinkt zelf aan wat er gescand wordt:
+
+- AppData (Roaming, Local, Local\Programs en LocalLow)
+- ProgramData
+- Program Files en Program Files (x86)
+- Later: een zelfgekozen map, voor grote, oude en dubbele bestanden
+
+## Hoe herkent hij een rest
+
+Dat een programma niet in de lijst van Windows staat, is niet genoeg bewijs. De app zoekt eerst naar redenen om een map te **houden**:
+
+1. Hoort de map bij een geïnstalleerd programma of een Store-app (naam, uitgever, installatiemap)?
+2. Verwijst een dienst, opstartitem, geplande taak, snelkoppeling of PATH ernaar?
+3. Is er nu een programma actief vanuit die map? (Of een bestand in gebruik is, controleren we vlak voor het verwijderen, vanaf v0.2.)
+4. Is er kort geleden nog iets in gewijzigd?
+5. Staat er iets persoonlijks in: saves, werelden, screenshots, documenten, projecten, sleutels of wachtwoorden?
+
+Daarna krijgt elke map een label, altijd met de redenen erbij:
+
+| Label | Betekenis | Verwijderen |
+|---|---|---|
+| Waarschijnlijk een rest | Geen enkele reden om te houden, en wel bewijs dat het programma weg is | Kan, na zelf aanvinken |
+| Twijfel | Onbekend, of er staat iets persoonlijks in | Pas na openen en apart bevestigen |
+| In gebruik | Hoort bij iets dat er nog is | Kan niet |
+| Beschermd | Windows, drivers, beveiliging en gedeelde onderdelen | Kan niet |
+
+Bewijs dat een programma weg is: Windows verwijst nog naar een bestand dat er niet meer is, onthoudt dat je het
+ooit gestart hebt, of heeft een spookvermelding in de programmalijst. Alleen de schijf van Windows telt mee, want
+onder een andere letter kan nu een andere schijf hangen. Een map zonder bestanden mag ook een rest zijn.
+
+Spookvermeldingen (in de programmalijst, maar het programma is weg) toont de app apart. Ze worden niet verwijderd.
+
+Binnen de map `Microsoft` wordt alleen Edge beoordeeld. WebView2 is beschermd: veel apps hebben het nodig, ook deze.
+
+Kan de app iets niet lezen of controleren, dan is het nooit "waarschijnlijk een rest".
+
+## Voorbeelden van deze laptop (2026-12-29)
+
+Deze gevallen worden tests. De verwachting is een eerste inschatting op basis van naam, datum en programmalijst.
+
+| Map | Verwachting | Waarom |
+|---|---|---|
+| Roaming\McAfee, Roaming\iMobie | Rest | Programma staat niet meer in de lijst, lang niet gewijzigd |
+| Local\BlueStacks X | Rest | Programma staat niet meer in de lijst, map gewijzigd in augustus 2026 |
+| Local\Steam | Twijfel | Steam is weg, maar er staan inloggegevens van de ingebouwde browser in |
+| Program Files (x86)\Microsoft\Edge | Rest | Edge is verwijderd |
+| Local\Microsoft\Edge | Twijfel | Bladwijzers en misschien wachtwoorden |
+| Program Files (x86)\EasyAntiCheat_EOS | Twijfel | Wordt door meerdere spellen gedeeld |
+| Roaming\obs-studio | Twijfel | Zelfgemaakte scènes |
+| Roaming\EldenRing, Local\Pal | Twijfel | Waarschijnlijk saves |
+| Roaming\.minecraft | Twijfel | Bevat werelden en screenshots |
+| Program Files\Common Files\PUBG | In gebruik | De dienst zksvc staat er nog en verwijst ernaar |
+| Local\ms-playwright, Local\pdk-ontwerp-cache | Twijfel | Van ontwikkeltools, die niet in de programmalijst staan |
+| Local\Perplexity | In gebruik | Hoort bij de browser Comet: andere naam dan het programma |
+| ProgramData\Package Cache | Beschermd | Nodig om programma's te repareren of verwijderen |
+
+## Veiligheid bij weggooien
+
+- Niets is vooraf aangevinkt en er is geen knop "alles opruimen".
+- Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
+- Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
+- Vlak voor het weggooien worden alle controles opnieuw gedaan. Is er iets veranderd of in gebruik, dan blijft de map staan.
+- Twijfel kan alleen per stuk, nadat je de map bekeken hebt.
+- Boven 20 mappen of 5 GB vraagt de app een extra bevestiging.
+- De regels zitten in Rust en gelden altijd, wat het venster ook vraagt.
+- Hoofdmappen zoals AppData zelf kunnen nooit weg. Links naar andere mappen worden niet gevolgd.
+- De app draait zonder beheerdersrechten. Program Files en ProgramData zijn alleen te bekijken.
+- Het register wordt niet aangepast. Microsoft ondersteunt het opschonen daarvan niet.
+- Het logboek wordt bijgewerkt voordat er iets verplaatst wordt. Lukt dat niet, dan gebeurt er niets.
+
+## Stappen
+
+- [x] **v0.1: alleen kijken**
+- [x] **v0.2: veilig opruimen**: prullenbak, logboek met terugzetten, altijd houden, gamelijst, updateknop
+- [ ] **v0.3: prettig in gebruik**: groeperen per programma, zoeken en sorteren, kortere uitleg met details, kleuren en iconen, in een map kijken, teller, licht/donker, Engels
+- [ ] **v0.4: meer vinden**: caches van npm, pip en Playwright, dode snelkoppelingen, grote, oude en dubbele bestanden, zip-kopie bij twijfel
+- [ ] **Later, misschien**: Program Files met beheerdersrechten, bijhouden wat programma's achterlaten
