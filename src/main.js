@@ -26,6 +26,7 @@ let fresh = false; // false: de uitslag van de vorige keer, alleen om te bekijke
 let seen = null; // wanneer die vorige uitslag gemaakt is
 let log = [];
 let own = [];
+let drives = [];
 let viewing = false; // Overview staat open in plaats van de tabel
 let tab = "all";
 let selected = null; // pad van een map, of nummer in het logboek
@@ -80,9 +81,10 @@ const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: 
 const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
 const loose = (f) => f.area === "temp" || f.area === "cache";
 // Van alle gebruikers samen: Windows vraagt zelf om toestemming. Hetzelfde als `shared` in remove.rs.
-const shared = (f) => ["programData", "programFiles", "programFilesX86", "commonFiles"].includes(f.area);
+const shared = (f) => ["programData", "programFiles", "programFilesX86", "commonFiles", "sharedShortcut"].includes(f.area);
 const group = (f) => (f.kept ? "kept" : loose(f) ? "temp" : f.label);
-const things = (rows) => (rows.some(loose) ? items : folders)(rows.length);
+const shortcut = (f) => f.area === "shortcut" || f.area === "sharedShortcut";
+const things = (rows) => (rows.some((f) => loose(f) || shortcut(f)) ? items : folders)(rows.length);
 const judged = (f) => (f.area === "cache" ? "Cache" : TEMP[f.label]);
 const ORDER = Object.keys(TABS);
 
@@ -609,7 +611,7 @@ async function trash() {
   const one = rows.length === 1;
   const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${things(rows)}. See why below. `;
   const asks = rows.filter(shared).length;
-  const permission = asks ? ` Windows may ask for permission for ${asks === rows.length ? (one ? "this folder" : "these folders") : `${asks} of them`}.` : "";
+  const permission = asks ? ` Windows may ask for permission for ${asks === rows.length ? (one ? "this" : "these") : `${asks} of them`}.` : "";
   const yes = await ask({
     title: doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${things(rows)} to the Recycle Bin?`,
     text: `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.${permission}`,
@@ -691,7 +693,18 @@ const restore = (entry) =>
 /* ---------- Waar zoeken ---------- */
 
 const ticks = () => [...document.querySelectorAll("#places input")];
-const remember = () => localStorage.setItem("off", JSON.stringify(ticks().filter((b) => !b.checked).map((b) => b.value)));
+const remember = () => {
+  localStorage.setItem("off", JSON.stringify(ticks().filter((b) => !b.checked && !drives.includes(b.value)).map((b) => b.value)));
+  // Schijven staan uit tot je ze kiest, dus daarvan onthouden we wat aan staat.
+  localStorage.setItem("drives", JSON.stringify(ticks().filter((b) => b.checked && drives.includes(b.value)).map((b) => b.value)));
+};
+
+function showDrives(on) {
+  // Heb je de hele schijf al zelf toegevoegd, dan hoeft hij hier niet nog eens.
+  const rest = drives.filter((path) => !own.includes(path));
+  $("#drives div").replaceChildren(...rest.map((path) => el("label", {}, el("input", { type: "checkbox", value: path, checked: on.includes(path) }), `Drive ${path}`)));
+  $("#drives").hidden = !rest.length;
+}
 
 function showOwn(off = ticks().filter((b) => !b.checked).map((b) => b.value)) {
   $("#own").replaceChildren(
@@ -704,6 +717,7 @@ function showOwn(off = ticks().filter((b) => !b.checked).map((b) => b.value)) {
           await invoke("forget_folder", { path });
           own = own.filter((p) => p !== path);
           showOwn();
+          showDrives(ticks().filter((b) => b.checked).map((b) => b.value));
         } catch (error) {
           fail(error);
         }
@@ -720,6 +734,7 @@ async function addFolder() {
   if (!path) return;
   own.push(path);
   showOwn();
+  showDrives(ticks().filter((b) => b.checked).map((b) => b.value));
   say(`${path} was added. Click Scan.`);
 }
 
@@ -728,7 +743,7 @@ function scan(auto = false) {
   if (working) return;
   const on = ticks().filter((b) => b.checked).map((b) => b.value);
   const areas = on.filter((value) => value in AREAS);
-  const mine = on.filter((value) => own.includes(value));
+  const mine = on.filter((value) => own.includes(value) || drives.includes(value));
   if (!on.length) return auto ? undefined : message("Choose at least one place to look on the left.");
   const job = async () => {
     if (!auto && viewing) setView(false);
@@ -876,4 +891,13 @@ try {
 }
 own = await invoke("get_folders").catch((error) => (fail(error), []));
 showOwn(off);
+drives = await invoke("get_drives").catch(() => []);
+let on = [];
+try {
+  const saved = JSON.parse(localStorage.getItem("drives"));
+  if (Array.isArray(saved)) on = saved;
+} catch {
+  // Dan staan ze uit.
+}
+showDrives(on);
 scan(true);

@@ -99,6 +99,6 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.6: Quick clean en caches**: één klik voor alles wat zeker is; caches uit een vaste lijst
 - [x] **v0.7: Overview en cirkel**: weggegooid per klik, terugzetten per groep; cirkel met de verdeling; openen gaat altijd goed, ook als er iets kapot is onthouden
 - [x] **v0.8: Program Files en ProgramData**: Windows verplaatst ze zelf en vraagt toestemming
-- [ ] **v0.9: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
+- [x] **v0.9: meer plekken**: andere vaste schijven (standaard uit), verborgen programmamappen in je gebruikersmap, dode snelkoppelingen. Niets hiervan gaat mee in Quick clean. Mappen met sleutels of gesprekken (`SECRET` in `judge.rs`) blijven altijd staan
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

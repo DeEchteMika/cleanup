@@ -2,7 +2,7 @@
 //! Te ruime keuzes en mappen van Windows worden geweigerd, bij het toevoegen, bij elke scan en vlak voor het weggooien.
 
 use crate::{
-    judge::{Area, Reason, protected, reason},
+    judge::{Area, Reason, protected, reason, secret},
     names::{normal, within},
     scan::{is_link, place},
 };
@@ -10,6 +10,31 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use windows::{
+    Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
+    core::HSTRING,
+};
+
+/// Vaste schijven naast die van Windows. Usb-sticks en netwerkschijven horen hier niet bij.
+pub fn drives() -> Vec<PathBuf> {
+    const FIXED: u32 = 3;
+    let all = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|n| all & (1 << n) != 0)
+        .map(|n| format!(r"{}:\", char::from(b'A' + n)))
+        .filter(|drive| unsafe { GetDriveTypeW(&HSTRING::from(drive)) } == FIXED)
+        .map(PathBuf::from)
+        .filter(|drive| check(drive).is_ok())
+        .collect()
+}
+
+/// Van een hele schijf kijken we ook in Program Files.
+pub fn inside(root: &Path) -> Vec<PathBuf> {
+    if root.parent().is_some() {
+        return Vec::new();
+    }
+    ["Program Files", "Program Files (x86)"].iter().filter_map(|name| check(&root.join(name)).ok()).collect()
+}
 
 /// Het echte pad als de map mag, anders de reden waarom niet.
 pub fn check(path: &Path) -> Result<PathBuf, Reason> {
@@ -42,7 +67,7 @@ fn judge(folder: &str, home: &str, system: &[String], listed: &[String]) -> Resu
     if listed.iter().any(|p| p == folder) {
         return Err(reason("alreadyListed", ""));
     }
-    if system.iter().any(|p| within(folder, p)) || folder.split('\\').any(|part| part.starts_with('$') || part == "system volume information") {
+    if system.iter().any(|p| within(folder, p)) || folder.split('\\').any(|part| part.starts_with('$') || part == "system volume information" || secret(part)) {
         return Err(reason("systemFolder", ""));
     }
     // Een map waar Windows, je gebruikersmap of AppData in zit, zoals C:\ of C:\Users.
@@ -89,6 +114,9 @@ mod tests {
             r"c:\users\ik\appdata\local\packages",
             r"g:\$recycle.bin",
             r"g:\system volume information",
+            r"c:\users\ik\.ssh",
+            r"c:\users\ik\.claude\projects",
+            r"g:\kopie\.ssh",
         ] {
             assert_eq!(kind(folder), "systemFolder", "{folder}");
         }

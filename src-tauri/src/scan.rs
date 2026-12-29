@@ -2,7 +2,7 @@
 
 use crate::{
     caches, custom,
-    facts::{Facts, Ghost},
+    facts::{Facts, Ghost, dead_target, shortcut_folders, shortcuts_in},
     judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, stays, sure},
     names::{normal, squash},
     remove::shared,
@@ -60,7 +60,8 @@ pub fn place(area: Area) -> Option<PathBuf> {
         Area::CommonFiles => from("CommonProgramFiles"),
         // Bewust niet de variabele TEMP: die kan naar elke map wijzen.
         Area::Temp => Some(from("LOCALAPPDATA")?.join("Temp")),
-        Area::Custom | Area::Cache => None,
+        Area::Home => from("USERPROFILE"),
+        Area::Custom | Area::Cache | Area::Shortcut | Area::SharedShortcut => None,
     }
 }
 
@@ -93,7 +94,7 @@ fn personal(name: &str, folder: bool) -> bool {
         ".psd", ".pst", ".ost", ".sln", ".blend", ".mp4", ".mkv",
     ];
     ends.iter().any(|e| name.ends_with(e))
-        || ["bookmarks", "login data", "logins.json", "key4.db", "places.sqlite", "wallet.dat", "id_rsa", "id_ed25519", "sitemanager.xml"].contains(&name.as_str())
+        || ["bookmarks", "login data", "logins.json", "key4.db", "places.sqlite", "wallet.dat", "id_rsa", "id_ed25519", "sitemanager.xml", "credentials", "credentials.json", ".credentials.json", ".git-credentials", "auth.json", ".env", ".netrc", ".npmrc", ".pypirc"].contains(&name.as_str())
 }
 
 fn days_ago(time: SystemTime) -> u64 {
@@ -169,8 +170,22 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
     let mut roots: Vec<(Area, PathBuf)> = areas.iter().filter_map(|&area| Some((area, place(area)?))).collect();
     for folder in folders {
         match custom::check(folder) {
-            Ok(root) => roots.push((Area::Custom, root)),
+            Ok(root) => {
+                roots.extend(custom::inside(&root).into_iter().map(|p| (Area::Custom, p)));
+                roots.push((Area::Custom, root));
+            }
             Err(_) => failed.push(folder.display().to_string()),
+        }
+    }
+    // Een map die er twee keer in zit, bijvoorbeeld los toegevoegd en als deel van een schijf.
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|(_, root)| seen.insert(normal(&root.to_string_lossy())));
+    if areas.contains(&Area::Shortcut) {
+        for (area, root) in shortcut_folders() {
+            for path in shortcuts_in(&root) {
+                let Ok(inside) = path.strip_prefix(&root) else { continue };
+                out.push(Candidate { area, label: inside.to_string_lossy().into_owned(), root: root.clone(), path });
+            }
         }
     }
     if areas.contains(&Area::Cache) {
@@ -192,6 +207,9 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
                 continue;
             }
             let label = entry.file_name().to_string_lossy().into_owned();
+            if area == Area::Home && !label.starts_with('.') {
+                continue;
+            }
             let path = entry.path();
             // Binnen Microsoft beoordelen we alleen Edge; de rest is van Windows.
             let edge = path.join("Edge");
@@ -210,6 +228,13 @@ fn look(candidate: &Candidate, facts: &Facts) -> Found {
         let contents = measure(&candidate.path);
         let (label, reasons) = judge_temp(&path, facts, &contents, old_before());
         return found(candidate, label, reasons, Some(Contents { age: contents.touched.map(days_ago), ..contents }));
+    }
+    if matches!(candidate.area, Area::Shortcut | Area::SharedShortcut) {
+        let (label, why) = match dead_target(&candidate.path) {
+            Some(target) => (Label::Leftover, reason("deadShortcut", target)),
+            None => (Label::InUse, reason("shortcutWorks", "")),
+        };
+        return found(candidate, label, vec![why], Some(measure(&candidate.path)));
     }
     if candidate.area == Area::Cache {
         let contents = measure(&candidate.path);
@@ -272,6 +297,8 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
     let mut found = found.into_inner().unwrap();
     // Een lege cache is al schoon.
     found.retain(|f| f.area != Area::Cache || f.files != Some(0));
+    // Snelkoppelingen die het doen, hoeven niet in beeld.
+    found.retain(|f| !matches!(f.area, Area::Shortcut | Area::SharedShortcut) || f.label != Label::InUse);
     found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Report { found, ghosts: facts.ghosts(), failed }
 }
@@ -337,13 +364,13 @@ mod tests {
     #[ignore]
     fn laptop() {
         let start = std::time::Instant::now();
-        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles, Area::Temp, Area::Cache];
-        let report = scan(&areas, &[], &[], |_, _| {});
+        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles, Area::Temp, Area::Cache, Area::Home, Area::Shortcut];
+        let report = scan(&areas, &custom::drives(), &[], |_, _| {});
         for label in [Label::Leftover, Label::Doubt, Label::InUse, Label::Protected] {
             println!("\n== {label:?}");
             for f in report.found.iter().filter(|f| f.label == label) {
                 let why: Vec<String> = f.reasons.iter().map(|r| format!("{}:{}", r.kind, r.detail)).collect();
-                println!("{:?}\\{} | {} MB | {:?} d | {}", f.area, f.name, f.bytes.unwrap_or(0) / 1_000_000, f.age, why.join("; "));
+                println!("{:?} {} {} | {} MB | {:?} d | {}", f.area, f.root.display(), f.name, f.bytes.unwrap_or(0) / 1_000_000, f.age, why.join("; "));
             }
         }
         println!("\n== Spook {:#?}\nmislukt {:?}\n{:?}", report.ghosts, report.failed, start.elapsed());

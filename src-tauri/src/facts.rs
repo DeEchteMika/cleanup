@@ -1,8 +1,11 @@
 //! Verzamelt wat Windows weet over programma's. Alles hier leest alleen.
 
-use crate::names::{normal, paths_in, within};
+use crate::{
+    judge::Area,
+    names::{normal, paths_in, within},
+};
 use serde::Serialize;
-use std::{collections::HashSet, fs, io, os::windows::process::CommandExt, path::Path, process::Command};
+use std::{collections::HashSet, fs, io, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command};
 use windows::{
     Win32::{
         Foundation::CloseHandle,
@@ -11,7 +14,7 @@ use windows::{
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
             Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
-        UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
+        UI::Shell::{IShellLinkW, SLGP_RAWPATH, SLR_NO_UI, SLR_NOSEARCH, SLR_NOUPDATE, ShellLink},
     },
     core::{HSTRING, Interface, PWSTR},
 };
@@ -284,21 +287,72 @@ fn tasks_from(xml: &str) -> Vec<Reference> {
     out
 }
 
-fn shortcuts() -> io::Result<Vec<Reference>> {
-    let mut files = Vec::new();
+/// Waar snelkoppelingen staan die je zelf ziet: van jou, en van alle gebruikers samen.
+pub fn shortcut_folders() -> Vec<(Area, PathBuf)> {
     let user = variable("USERPROFILE");
     let start = r"Microsoft\Windows\Start Menu";
-    for folder in [
-        format!(r"{user}\Desktop"),
-        format!(r"{user}\OneDrive\Desktop"),
-        format!(r"{user}\OneDrive\Bureaublad"),
-        format!(r"{}\Desktop", variable("PUBLIC")),
-        format!(r"{}\{start}", variable("APPDATA")),
-        format!(r"{}\{start}", variable("ProgramData")),
-        format!(r"{}\Microsoft\Internet Explorer\Quick Launch", variable("APPDATA")),
-    ] {
-        links(Path::new(&folder), 0, &mut files);
+    [
+        (Area::Shortcut, format!(r"{user}\Desktop")),
+        (Area::Shortcut, format!(r"{user}\OneDrive\Desktop")),
+        (Area::Shortcut, format!(r"{user}\OneDrive\Bureaublad")),
+        (Area::Shortcut, format!(r"{}\{start}", variable("APPDATA"))),
+        (Area::SharedShortcut, format!(r"{}\Desktop", variable("PUBLIC"))),
+        (Area::SharedShortcut, format!(r"{}\{start}", variable("ProgramData"))),
+    ]
+    .into_iter()
+    .map(|(area, folder)| (area, folder.into()))
+    .collect()
+}
+
+/// Het doel van een snelkoppeling als dat echt weg is. Bij twijfel None.
+pub fn dead_target(file: &Path) -> Option<String> {
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> windows::core::Result<Option<String>> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.cast::<IPersistFile>()?.Load(&HSTRING::from(file), STGM_READ)?;
+            let target = || -> windows::core::Result<String> {
+                let mut buffer = [0u16; 1024];
+                link.GetPath(&mut buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+                Ok(normal(&expand(&until_zero(&buffer))))
+            };
+            let before = target()?;
+            if !gone(&before) {
+                return Ok(None);
+            }
+            // Is het doel hernoemd of verplaatst, dan vindt Windows het bij het openen vaak zelf terug.
+            link.Resolve(Default::default(), (SLR_NO_UI.0 | SLR_NOUPDATE.0 | SLR_NOSEARCH.0) as u32)?;
+            Ok(gone(&target()?).then_some(before))
+        })();
+        if started.is_ok() {
+            CoUninitialize();
+        }
+        result.ok().flatten()
     }
+}
+
+/// Zonder doel (Configuratiescherm, een Store-app) of op een andere schijf weten we het niet.
+fn gone(target: &str) -> bool {
+    if target.as_bytes().get(1..3) != Some(b":\\") || in_windows(target) || alive(target) != Some(false) {
+        return false;
+    }
+    // Oude installaties schrijven soms de verkeerde van de twee Program Files op.
+    let (long, short) = (r"\program files (x86)\", r"\program files\");
+    let other = if target.contains(long) { target.replace(long, short) } else { target.replace(short, long) };
+    alive(&other) == Some(false)
+}
+
+/// Alle snelkoppelingen in een map en de mappen daarin.
+pub fn shortcuts_in(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    links(folder, 0, &mut files);
+    files
+}
+
+fn shortcuts() -> io::Result<Vec<Reference>> {
+    let quick = format!(r"{}\Microsoft\Internet Explorer\Quick Launch", variable("APPDATA"));
+    let folders = shortcut_folders().into_iter().map(|(_, folder)| folder).chain([quick.into()]);
+    let files: Vec<PathBuf> = folders.flat_map(|folder| shortcuts_in(&folder)).collect();
     let mut out = Vec::new();
     unsafe {
         let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -334,7 +388,7 @@ fn until_zero(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len())])
 }
 
-fn links(folder: &Path, depth: u8, out: &mut Vec<std::path::PathBuf>) {
+fn links(folder: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let path = entry.path();

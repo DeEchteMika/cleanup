@@ -60,9 +60,9 @@ async fn start_scan(app: AppHandle, lock: State<'_, Busy>, areas: Vec<Area>, fol
     let window = app.clone();
     let report = work(move || -> Result<Report, Reason> {
         let kept = window.state::<Store>().kept().map_err(|_| reason("keepUnreadable", window.state::<Store>().place("keep.json")))?;
-        // Alleen mappen die via "Add folder" in de lijst zijn gekomen.
+        // Alleen schijven, en mappen die via "Add folder" in de lijst zijn gekomen.
         let known = window.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))?;
-        let folders: Vec<PathBuf> = known.into_iter().filter(|f| folders.contains(f)).collect();
+        let folders: Vec<PathBuf> = known.into_iter().chain(custom::drives()).filter(|f| folders.contains(f)).collect();
         Ok(scan::scan(&areas, &folders, &kept, |done, total| {
             let _ = window.emit("progress", (done, total));
         }))
@@ -126,6 +126,12 @@ fn change_kept(app: &AppHandle, path: PathBuf, keep: bool) -> Result<(), Reason>
 #[tauri::command]
 fn get_folders(app: AppHandle) -> Result<Vec<PathBuf>, Reason> {
     app.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))
+}
+
+/// Schijven naast die van Windows, om aan te vinken.
+#[tauri::command]
+async fn get_drives() -> Result<Vec<PathBuf>, Reason> {
+    work(custom::drives).await
 }
 
 /// Windows vraagt om een map. Het venster kan zelf geen pad opgeven.
@@ -325,7 +331,7 @@ pub fn run() {
                 let _ = window.emit("wait", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, bin_room, bin_fill, bin_icons, bin_contents, empty_bin, open_bin, get_log, restore, find_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, get_drives, add_folder, forget_folder, set_kept, trash_folders, bin_room, bin_fill, bin_icons, bin_contents, empty_bin, open_bin, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
         .expect("CleanUp could not start");
 }

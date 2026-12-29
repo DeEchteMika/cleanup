@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.0 (2026-12-29)
+
+- New place to look: hidden program folders in your user folder, such as `.program`. They are always "Not sure" when there are files in them, because programs keep settings and sometimes passwords there
+- Folders with keys, passwords or chats, such as `.ssh` and `.claude`, are always protected, wherever they are
+- New: dead shortcuts on your desktop and in the Start menu. Only when the program is really gone, and Windows can't find it somewhere else
+- Other drives in your laptop are listed too. They are off until you turn them on, and CleanUp never picks anything there by itself
+- Quick clean never takes anything from these new places
+
 ## v0.8.0 (2026-12-29)
 
 - You can now remove leftovers from Program Files, Common Files and ProgramData too

@@ -23,6 +23,9 @@ export const AREAS = {
   commonFiles: "Common Files",
   temp: "Temp",
   cache: "Cache",
+  home: "User folder",
+  shortcut: "Shortcuts",
+  sharedShortcut: "Shortcuts (all users)",
 };
 
 export const SOURCES = {
@@ -49,6 +52,9 @@ const REASONS = {
   cacheGraphics: () => "Prepared graphics of your games. Your games make them again, so they may load slower the first time.",
   cacheWeb: () => "Copies of pages and pictures, which are downloaded again. You stay signed in. Close the program first, or this stays in place.",
   cachePackages: () => "Downloaded packages. They are downloaded again when you need them.",
+  deadShortcut: (d) => `This shortcut points to something that is gone: ${d}`,
+  shortcutWorks: () => "This shortcut works again.",
+  homeFolder: () => "Programs keep settings here, and sometimes passwords. Look inside before you remove it.",
   oldTemp: () => "Temporary, and nothing has touched it since your laptop last started.",
   sinceStart: () => "Created or changed since your laptop last started, or in the last day. A program may still need it.",
   program: (d) => `Belongs to ${d}, which is still installed.`,
@@ -79,7 +85,7 @@ const REASONS = {
   goneProgram: (d) => `${d} is no longer installed.`,
   goneReference: (d) => `Windows still points to a file that is gone: ${d}`,
   goneTrace: (d) => `You started this program once and it is gone now: ${d}`,
-  ownFolder: () => "It is in a folder you added yourself. Only you know if this can go.",
+  ownFolder: () => "It is on a drive or in a folder you chose yourself. Only you know if this can go.",
   empty: () => "There are no files in it.",
   save: (d) => `Holds saved games of ${d}.`,
   executables: (d) => `Note: there ${Number(d) === 1 ? "is" : "are"} still ${count(d, "program")} (.exe) in it.`,
@@ -118,7 +124,7 @@ const PROBLEMS = {
   restoredPartly: () => "The folder is back, but isn't exactly the same as what was removed. Please check it.",
   network: () => "Network folders aren't supported. They have no Recycle Bin.",
   alreadyListed: () => "This folder is already in the list.",
-  systemFolder: () => "This folder belongs to Windows, installed programs or another user. You can't add it.",
+  systemFolder: () => "This folder belongs to Windows, installed programs or another user, or holds keys and passwords. You can't add it.",
   tooBroad: () => "This folder is too broad: it holds Windows or your whole user folder. Pick a folder inside it.",
   parentGone: () => "The folder this was in no longer exists.",
 };

@@ -34,6 +34,12 @@ pub enum Area {
     Temp,
     /// Een cache uit de vaste lijst in `caches`.
     Cache,
+    /// Mappen in je gebruikersmap die met een punt beginnen, zoals `.programma`.
+    Home,
+    /// Snelkoppelingen op je bureaublad en in je startmenu.
+    Shortcut,
+    /// Snelkoppelingen van alle gebruikers samen.
+    SharedShortcut,
 }
 
 /// Het venster maakt er een zin van.
@@ -96,13 +102,43 @@ pub fn protected(name: &str) -> bool {
 
 /// In een zelf gekozen map kunnen ook je eigen spullen staan. Deze mappen blijven dan altijd staan.
 const PERSONAL: &[&str] = &[
-    "3d objects", "afbeeldingen", "appdata", "bureaublad", "contacts", "documenten", "downloads", "favorites", "links", "music", "muziek", "onedrive",
-    "perflogs", "pictures", "program files", "program files (x86)", "programdata", "recovery", "saved games", "searches", "system volume information",
-    "users", "video's", "videos", "windows", "windows.old",
+    "3d objects", "afbeeldingen", "appdata", "boot", "bureaublad", "config.msi", "contacts", "documents and settings", "efi", "gebruikers", "documenten", "downloads", "favorites", "links", "music", "muziek", "onedrive",
+    "msocache", "perflogs", "pictures", "program files", "program files (x86)", "programdata", "recovery", "saved games", "searches", "system volume information",
+    "users", "video's", "videos", "windows", "windows.old", "wpsystem", "wudownloadcache",
 ];
 
+/// Hierin staan sleutels, wachtwoorden of gesprekken, of ze zijn van veel programma's tegelijk. Blijven altijd staan, waar ze ook zijn.
+const SECRET: &[&str] = &[
+    ".1password", ".android", ".aws", ".azure", ".bitcoin", ".cloudflared", ".codex", ".config", ".copilot", ".docker", ".electrum", ".ethereum", ".gcloud",
+    ".gemini", ".git", ".gnupg", ".kube", ".local", ".ngrok2", ".oci", ".password-store", ".pki", ".putty", ".ssh", ".tauri", ".terraform.d",
+];
+
+pub fn secret(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.starts_with(".claude") || SECRET.contains(&name.as_str())
+}
+
+/// Verborgen mappen die anders heten dan hun programma: de map, en waaraan je het programma herkent.
+const OWNERS: &[(&str, &[&str])] = &[
+    (".vscode", &["visual studio code"]),
+    (".vscode-shared", &["visual studio code"]),
+    (".dotnet", &[".net sdk", "visual studio"]),
+    (".nuget", &[".net sdk", "visual studio"]),
+    (".templateengine", &[".net sdk", "visual studio"]),
+    (".omnisharp", &[".net sdk", "visual studio"]),
+    (".rustup", &[r"\.cargo\bin"]),
+    (".gradle", &["android studio"]),
+];
+
+fn owner(name: &str, facts: &Facts) -> Option<String> {
+    let (_, marks) = OWNERS.iter().find(|(folder, _)| folder.eq_ignore_ascii_case(name))?;
+    let known = |text: &str| marks.iter().any(|m| text.to_lowercase().contains(m));
+    let program = facts.programs.iter().find(|p| !p.ghost && known(&p.name)).map(|p| p.name.clone());
+    program.or_else(|| facts.references.iter().find(|r| r.alive && known(&r.target)).map(|r| r.target.clone()))
+}
+
 pub fn stays(area: Area, name: &str) -> bool {
-    protected(name) || (area == Area::Custom && (name.starts_with('$') || PERSONAL.contains(&name.to_lowercase().as_str())))
+    protected(name) || secret(name) || (area == Area::Custom && (name.starts_with('$') || PERSONAL.contains(&name.to_lowercase().as_str())))
 }
 
 pub struct Folder<'a> {
@@ -153,6 +189,11 @@ pub fn keep(folder: &Folder, facts: &Facts) -> Vec<Reason> {
     }
 
     let name = folder.name;
+    if folder.area == Area::Home
+        && let Some(owner) = owner(name, facts)
+    {
+        reasons.push(reason("program", owner));
+    }
     for program in facts.programs.iter().filter(|p| !p.ghost) {
         if same(name, &program.name) {
             reasons.push(reason("program", &program.name));
@@ -211,8 +252,8 @@ pub fn sure(area: Area, label: Label, reasons: &[Reason], files: Option<u64>, ag
     }
     match area {
         Area::Temp | Area::Cache => true,
-        // Jouw eigen mappen kies je zelf.
-        Area::Custom => false,
+        // Hier kies je zelf.
+        Area::Custom | Area::Home | Area::Shortcut | Area::SharedShortcut => false,
         _ => {
             let proof = reasons.iter().any(|r| ["goneProgram", "goneReference", "goneTrace"].contains(&r.kind));
             files == Some(0) || (proof && age.is_some_and(|days| days >= SURE_DAYS))
@@ -299,6 +340,7 @@ fn doubts(folder: &Folder, facts: &Facts, contents: &Contents) -> Vec<Reason> {
         Area::LocalPrograms if folder.name.eq_ignore_ascii_case("Common") => reasons.push(reason("shared", "")),
         // Alleen een programma dat in deze map zelf stond, is hier bewijs genoeg.
         Area::Custom if !lived_here(&path, facts) => reasons.push(reason("ownFolder", "")),
+        Area::Home if contents.files > 0 => reasons.push(reason("homeFolder", "")),
         Area::LocalLow if contents.files > 0 => reasons.push(reason("gameData", "")),
         _ => {}
     }
@@ -523,6 +565,26 @@ mod tests {
         for name in ["Downloads", "Pictures", "Users", "$Recycle.Bin", "Windows", "Documents"] {
             assert_eq!(check(Area::Custom, &format!(r"G:\{name}"), &facts, &Contents::default()).0, Label::Protected, "{name}");
         }
+    }
+
+    #[test]
+    fn hidden_folders_in_your_user_folder() {
+        let mut facts = facts();
+        let home = |name: &str, facts: &Facts, contents: &Contents| check(Area::Home, &format!(r"C:\Users\ik\{name}"), facts, contents);
+        for name in [".ssh", ".claude", ".Claude-backup", ".tauri", ".aws", ".config"] {
+            assert_eq!(home(name, &facts, &Contents::default()).0, Label::Protected, "{name}");
+            assert_eq!(check(Area::Custom, &format!(r"G:\kopie\{name}"), &facts, &old()).0, Label::Protected, "{name}");
+        }
+        // Ook met bewijs dat het programma weg is: er kunnen wachtwoorden in staan.
+        assert_eq!(home(".steam", &facts, &old()), (Label::Doubt, vec!["homeFolder", "goneTrace"]));
+        assert_eq!(home(".leeg", &facts, &Contents::default()), (Label::Leftover, vec!["empty"]));
+        assert!(!sure(Area::Home, Label::Leftover, &[reason("empty", "")], Some(0), None));
+        assert_eq!(home(".vscode", &facts, &old()).0, Label::Doubt);
+        facts.programs.push(program("Microsoft Visual Studio Code (User)", "Microsoft Corporation", ""));
+        assert_eq!(home(".vscode", &facts, &old()).0, Label::InUse);
+        facts.references.push(Reference { kind: "path", name: "Path".into(), target: normal(r"C:\Users\ik\.cargo\bin"), alive: true });
+        assert_eq!(home(".cargo", &facts, &old()).0, Label::InUse);
+        assert_eq!(home(".rustup", &facts, &old()).0, Label::InUse);
     }
 
     #[test]

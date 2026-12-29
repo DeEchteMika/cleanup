@@ -7,7 +7,7 @@ use crate::{
     caches::{self, Kind},
     custom,
     elevate::{self, Job},
-    facts::Facts,
+    facts::{Facts, shortcut_folders},
     judge::{Area, Label, Reason, reason},
     names::normal,
     scan::{Found, is_link, look_again, measure, place},
@@ -37,7 +37,7 @@ pub const MANY_BYTES: u64 = 5_000_000_000;
 /// Program Files en ProgramData zijn van alle gebruikers. Windows verplaatst die zelf en vraagt zo nodig toestemming.
 /// Ze gaan nooit mee in de snelle opruiming.
 pub fn shared(area: Area) -> bool {
-    matches!(area, Area::ProgramData | Area::ProgramFiles | Area::ProgramFilesX86 | Area::CommonFiles)
+    matches!(area, Area::ProgramData | Area::ProgramFiles | Area::ProgramFilesX86 | Area::CommonFiles | Area::SharedShortcut)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -67,7 +67,7 @@ fn may(found: &Found, confirmed: bool) -> Result<(), Reason> {
 }
 
 /// Is het pad nog precies de map die we denken: een gewone map, direct onder `root`, zonder omweg via een link?
-/// Met `files` mag het ook een los bestand zijn; dat is alleen zo in Temp.
+/// Met `files` mag het ook een los bestand zijn: in Temp, en bij snelkoppelingen.
 fn same_place(path: &Path, inside: &str, root: &Path, files: bool) -> Result<(), Reason> {
     if inside.is_empty() || inside.split('\\').any(|part| part.is_empty() || part == "." || part == "..") || root.join(inside) != path {
         return Err(reason("notAllowed", ""));
@@ -180,7 +180,7 @@ pub fn now() -> i64 {
 fn check(found: &Found, root: &Path, confirmed: bool, facts: &Facts) -> Result<(), Reason> {
     may(found, confirmed)?;
     let inside = if !found.name.contains('\\') { found.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { found.name.clone() };
-    same_place(&found.path, &inside, root, found.area == Area::Temp)?;
+    same_place(&found.path, &inside, root, matches!(found.area, Area::Temp | Area::Shortcut | Area::SharedShortcut))?;
     unchanged(found, &look_again(found, facts))?;
     free(&found.path)
 }
@@ -273,8 +273,13 @@ pub fn to_bin(chosen: &[(Found, bool)], quick: bool, owner: isize, store: &Store
                 out.push(cache_to_bin(found, *confirmed, store, run));
                 continue;
             }
-            // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
-            let root = |found: &Found| if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
+            let no = || reason("notAllowed", "");
+            let root = |found: &Found| match found.area {
+                // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
+                Area::Custom => custom::check(&found.root),
+                Area::Shortcut | Area::SharedShortcut => shortcut_folders().into_iter().find(|(a, f)| *a == found.area && *f == found.root).map(|(_, f)| f).ok_or_else(no),
+                area => place(area).ok_or_else(no),
+            };
             out.extend(group_to_bin(group, |found, confirmed| check(found, &root(found)?, confirmed, &facts), store, run));
         }
     }
@@ -689,6 +694,72 @@ mod tests {
         assert_eq!(kind(back(&store, 1)), "notInBin");
         std::process::Command::new("attrib").args(["-R", "-H", "-S"]).arg(folder.join("vast.txt")).output().unwrap();
         fs::remove_dir_all(format!(r"\\?\{}", root.display())).unwrap();
+    }
+
+    /// Maakt snelkoppelingen zoals Windows dat zelf doet.
+    fn shortcut(file: &Path, target: &Path) {
+        let script = format!("$l = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $l.TargetPath = '{}'; $l.Save()", file.display(), target.display());
+        assert!(std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap().success());
+    }
+
+    #[test]
+    fn only_shortcuts_without_a_target_are_dead() {
+        use crate::facts::dead_target;
+        let root = sandbox("snelkoppeling");
+        let make = |name: &str| {
+            let (target, link) = (root.join(format!("{name}.exe")), root.join(format!("{name}.lnk")));
+            fs::write(&target, name).unwrap();
+            shortcut(&link, &target);
+            (target, link)
+        };
+        let ((_, works), (gone, dead), (old, renamed)) = (make("werkt"), make("weg"), make("oud"));
+        fs::remove_file(&gone).unwrap();
+        fs::rename(&old, root.join("nieuw.exe")).unwrap();
+        fs::write(root.join("kapot.lnk"), "geen snelkoppeling").unwrap();
+        let results = [dead_target(&works), dead_target(&dead), dead_target(&renamed), dead_target(&root.join("kapot.lnk")), dead_target(&root.join("niets.lnk"))];
+        println!("{results:?}");
+
+        // Windows verplaatst hem zelf, zoals bij snelkoppelingen van alle gebruikers.
+        elevate::run(Job::Recycle(vec![dead.clone()]), 0).unwrap();
+        assert!(!dead.exists());
+        let item = trash::os_limited::list().unwrap().into_iter().find(|i| normal(&i.original_path().to_string_lossy()) == normal(&dead.to_string_lossy())).unwrap();
+        elevate::run(Job::Restore(vec![(item.id.to_string_lossy().into_owned(), item.original_parent.clone(), item.name.to_string_lossy().into_owned())]), 0).unwrap();
+        let back = dead_target(&dead);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(results[1].as_deref(), Some(normal(&gone.to_string_lossy()).as_str()));
+        assert!(results[0].is_none() && results[3].is_none() && results[4].is_none());
+        assert!(results[2].is_none(), "Windows vindt een hernoemd doel zelf terug");
+        assert_eq!(back, results[1]);
+    }
+
+    /// Een nepsnelkoppeling in je echte startmenu heen en terug. Aan het eind ligt hij in de prullenbak.
+    #[test]
+    #[ignore]
+    fn trial_shortcut() {
+        let work = sandbox("startmenu");
+        let (area, root) = shortcut_folders().into_iter().find(|(a, f)| *a == Area::Shortcut && f.ends_with("Start Menu")).unwrap();
+        let name = format!(r"Programs\Zqxnep {}.lnk", std::process::id());
+        let file = root.join(&name);
+        shortcut(&file, &work.join("bestaat-niet.exe"));
+        let store = Store { folder: work.join("data") };
+        let report = crate::scan::scan(&[area], &[], &[], |_, _| {});
+        let start = report.found.iter().find(|f| f.path == file).expect("niet gevonden").clone();
+        println!("{:?} {:?}, in totaal {} dood", start.label, start.reasons, report.found.len());
+        assert!(start.label == Label::Leftover && !start.sure);
+        let gone = || {
+            let out = to_bin(&[(start.clone(), false)], false, 0, &store, |_, _| {});
+            assert!(out[0].refused.is_none() && !file.exists(), "{:?}", out[0].refused);
+            assert!(log(&store).unwrap()[0].can_restore);
+        };
+        gone();
+        assert_eq!(kind(back(&store, 1)), "ok");
+        assert!(file.exists());
+        gone();
+        // Een map die niet in de vaste lijst staat, telt niet als plek voor snelkoppelingen.
+        let fake = Found { root: work.clone(), path: work.join("x.lnk"), name: "x.lnk".into(), ..start.clone() };
+        fs::write(&fake.path, "x").unwrap();
+        assert_eq!(kind(to_bin(&[(fake, true)], false, 0, &store, |_, _| {}).remove(0).refused.map_or(Ok(()), Err)), "notAllowed");
+        fs::remove_dir_all(&work).unwrap();
     }
 
     /// Een nepmap heen en terug via Windows zelf. In ProgramData zonder vraag; in Program Files vraagt Windows
