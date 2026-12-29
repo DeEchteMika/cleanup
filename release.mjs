@@ -1,5 +1,5 @@
 // Bouwt de ondertekende installer. Met --publish komt de versie ook op GitHub:
-// in deze repo, en in de oude repo waar versies tot en met 0.9.2 nog updates zoeken.
+// bij de releases van deze repo, waar de app updates zoekt.
 // Gebruik: npm run release   of   npm run release -- --publish
 
 import { execFileSync, execSync } from "node:child_process";
@@ -8,7 +8,6 @@ import os from "node:os";
 import path from "node:path";
 
 const REPO = "DeEchteMika/cleanup";
-const OLD = "DeEchteMika/cleanup-releases";
 const KEY = path.join(os.homedir(), ".tauri", "cleanup.key");
 const publish = process.argv.includes("--publish");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -75,5 +74,4 @@ if (publish) {
   const gh = (...args) => execFileSync("gh", args, { stdio: "inherit" });
   // Vanaf nu zien bestaande installaties de update.
   gh("release", "create", tag, setup, `${out}/latest.json`, "--verify-tag", "--title", tag, "--notes-file", `${out}/notes.md`);
-  gh("release", "create", tag, setup, `${out}/latest.json`, "--repo", OLD, "--title", tag, "--notes-file", `${out}/notes.md`);
 }

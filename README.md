@@ -50,6 +50,6 @@ De saveplekken komen van [Ludusavi](https://github.com/mtkennerly/ludusavi-manif
 1. Zet het versienummer in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` en `src-tauri/tauri.conf.json`, en schrijf in `CHANGELOG.md` wat er nieuw is.
 2. Commit, en start `npm run release -- --publish`.
 
-De installers staan bij de releases van deze repo. Versies tot en met 0.9.2 zoeken updates nog in `cleanup-releases`; daarom komt elke versie daar ook te staan.
+De installers staan bij de releases van deze repo. Daar zoekt de app ook naar updates.
 
 **De sleutel**: updates worden ondertekend met `%USERPROFILE%\.tauri\cleanup.key`. Die hoort nooit op GitHub. Bewaar een kopie op een veilige plek: zonder die sleutel kunnen bestaande installaties niet meer bijgewerkt worden.
