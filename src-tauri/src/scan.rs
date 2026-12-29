@@ -1,9 +1,9 @@
 //! Loopt de gekozen plekken langs. Leest alleen en volgt geen links naar andere mappen.
 
 use crate::{
-    custom,
+    caches, custom,
     facts::{Facts, Ghost},
-    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, stays},
+    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, stays, sure},
     names::{normal, squash},
     remove::allowed,
     saves::game_in,
@@ -38,6 +38,8 @@ pub struct Found {
     pub kept: bool,
     /// Mag deze versie hier iets weggooien?
     pub can_trash: bool,
+    /// Zeker genoeg voor de snelle opruiming.
+    pub sure: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -60,7 +62,7 @@ pub fn place(area: Area) -> Option<PathBuf> {
         Area::CommonFiles => from("CommonProgramFiles"),
         // Bewust niet de variabele TEMP: die kan naar elke map wijzen.
         Area::Temp => Some(from("LOCALAPPDATA")?.join("Temp")),
-        Area::Custom => None,
+        Area::Custom | Area::Cache => None,
     }
 }
 
@@ -173,6 +175,9 @@ fn candidates(areas: &[Area], folders: &[PathBuf], failed: &mut Vec<String>) -> 
             Err(_) => failed.push(folder.display().to_string()),
         }
     }
+    if areas.contains(&Area::Cache) {
+        out.extend(caches::all().into_iter().map(|c| Candidate { area: Area::Cache, path: c.path(), root: c.base, label: c.name }));
+    }
     for (area, root) in roots {
         let entries = match fs::read_dir(&root) {
             Ok(entries) => entries,
@@ -208,6 +213,14 @@ fn look(candidate: &Candidate, facts: &Facts) -> Found {
         let (label, reasons) = judge_temp(&path, facts, &contents, old_before());
         return found(candidate, label, reasons, Some(Contents { age: contents.touched.map(days_ago), ..contents }));
     }
+    if candidate.area == Area::Cache {
+        let contents = measure(&candidate.path);
+        let (label, reasons) = match caches::find(&candidate.path) {
+            Some(cache) => (Label::Leftover, vec![reason(cache.why(), "")]),
+            None => (Label::InUse, vec![reason("missing", "")]),
+        };
+        return found(candidate, label, reasons, Some(Contents { age: contents.touched.map(days_ago), ..contents }));
+    }
     let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
     let folder = Folder { area: candidate.area, name: &name, path: &path };
     let stays = (!is_edge(&path) && stays(candidate.area, &name)) || !keep(&folder, facts).is_empty();
@@ -217,16 +230,18 @@ fn look(candidate: &Candidate, facts: &Facts) -> Found {
 }
 
 fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Option<Contents>) -> Found {
+    let (files, age) = (contents.as_ref().map(|c| c.files), contents.as_ref().and_then(|c| c.age));
     Found {
         area: candidate.area,
+        sure: allowed(candidate.area) && sure(candidate.area, label, &reasons, files, age),
         root: candidate.root.clone(),
         name: candidate.label.clone(),
         path: candidate.path.clone(),
         label,
         reasons,
         bytes: contents.as_ref().map(|c| c.bytes),
-        files: contents.as_ref().map(|c| c.files),
-        age: contents.and_then(|c| c.age),
+        files,
+        age,
         kept: false,
         can_trash: allowed(candidate.area),
     }
@@ -258,6 +273,8 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
         }
     });
     let mut found = found.into_inner().unwrap();
+    // Een lege cache is al schoon.
+    found.retain(|f| f.area != Area::Cache || f.files != Some(0));
     found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Report { found, ghosts: facts.ghosts(), failed }
 }
@@ -323,7 +340,7 @@ mod tests {
     #[ignore]
     fn laptop() {
         let start = std::time::Instant::now();
-        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles, Area::Temp];
+        let areas = [Area::Roaming, Area::Local, Area::LocalPrograms, Area::LocalLow, Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles, Area::Temp, Area::Cache];
         let report = scan(&areas, &[], &[], |_, _| {});
         for label in [Label::Leftover, Label::Doubt, Label::InUse, Label::Protected] {
             println!("\n== {label:?}");

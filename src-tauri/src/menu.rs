@@ -20,7 +20,7 @@ pub fn add(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &Submenu::with_items(app, "&File", true, &[&item("scan", "&Scan\tF5")?, &item("add", "&Add folder…")?, &line()?, &item("quit", "E&xit\tAlt+F4")?])?,
+            &Submenu::with_items(app, "&File", true, &[&item("scan", "&Scan\tF5")?, &item("quick", "&Quick clean…")?, &item("add", "&Add folder…")?, &line()?, &item("quit", "E&xit\tAlt+F4")?])?,
             &Submenu::with_items(
                 app,
                 "F&older",

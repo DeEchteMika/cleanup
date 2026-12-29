@@ -69,12 +69,14 @@ async function busy(text, job, browse = false) {
 /* ---------- De tabel ---------- */
 
 const back = (entry) => entry.parts.filter((e) => e.can_restore);
-const state = (entry) => (entry.parts?.length > 1 ? `${back(entry).length} of ${items(entry.parts.length)} in the Recycle Bin` : one(entry));
+const state = (entry) => (entry.parts?.length > 1 && entry.parts.some((e) => e.state !== "restored") ? `${back(entry).length} of ${items(entry.parts.length)} in the Recycle Bin` : one(entry));
 const one = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recycle Bin" : "No longer found in the Recycle Bin");
 const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
-const group = (f) => (f.kept ? "kept" : f.area === "temp" ? "temp" : f.label);
-const things = (rows) => (rows.some((f) => f.area === "temp") ? items : folders)(rows.length);
+const loose = (f) => f.area === "temp" || f.area === "cache";
+const group = (f) => (f.kept ? "kept" : loose(f) ? "temp" : f.label);
+const things = (rows) => (rows.some(loose) ? items : folders)(rows.length);
+const judged = (f) => (f.area === "cache" ? "Cache" : TEMP[f.label]);
 const ORDER = Object.keys(TABS);
 
 // Titel, breedte, wat er staat, waarop je sorteert, en of het een getal is.
@@ -88,7 +90,7 @@ const FOLDER = [
 ];
 // In All staan alle soorten door elkaar, dus daar hoort een kolom bij die zegt wat het is.
 const ALL = [FOLDER[0], ["Status", "92px", (f) => TABS[group(f)][0], (f) => ORDER.indexOf(group(f))], ...FOLDER.slice(1)];
-const TEMPORARY = [FOLDER[0], ["Status", "92px", (f) => TEMP[f.label], (f) => TEMP[f.label]], ...FOLDER.slice(2)];
+const TEMPORARY = [FOLDER[0], ["Status", "92px", judged, judged], ...FOLDER.slice(2)];
 const GHOST = [
   ["Name", "35%", (g) => g.name, (g) => g.name.toLowerCase()],
   ["Publisher", "25%", (g) => g.publisher || "Unknown", (g) => g.publisher.toLowerCase()],
@@ -167,14 +169,11 @@ function tableRow(row) {
   return tr;
 }
 
-// Bij All en Not sure niet: daar moet je per map kijken.
-const EASY = ["leftover", "temp"];
-const ONLY = "Select all works in the tabs Leftovers and Temporary";
-const pickable = () => (EASY.includes(tab) ? rowsOf(tab).filter((f) => !blocked(f)) : []);
+/** Alles in dit tabblad wat weg mag. Twijfel hoort daarbij: vooraf zie je die apart, met de reden. */
+const pickable = () => (isFolder() ? rowsOf(tab).filter((f) => !blocked(f)) : []);
 
 function selectAll() {
   if (working) return;
-  if (isFolder() && !EASY.includes(tab)) return say(ONLY);
   for (const f of pickable()) chosen.add(f.path);
   tickBoxes();
 }
@@ -236,7 +235,7 @@ async function getLog() {
   for (const e of await invoke("get_log")) {
     let row = e.batch && batches.get(e.batch);
     if (!row) {
-      row = e.batch ? { ...e, name: "Temporary files", path: e.path.slice(0, e.path.lastIndexOf("\\")), bytes: 0, parts: [], why: [] } : { ...e, parts: [] };
+      row = e.batch ? { ...e, bytes: 0, parts: [], why: [] } : { ...e, parts: [] };
       if (e.batch) batches.set(e.batch, row);
       rows.push(row);
     }
@@ -245,6 +244,12 @@ async function getLog() {
       row.bytes += e.bytes;
       row.can_restore ||= e.can_restore;
     }
+  }
+  for (const row of batches.values()) {
+    const areas = new Set(row.parts.map((e) => e.area));
+    row.name = [...areas].some((a) => a !== "temp" && a !== "cache") ? "Quick clean" : areas.size > 1 ? "Temporary files and caches" : areas.has("cache") ? "Caches" : "Temporary files";
+    const places = new Set(row.parts.map((e) => e.path.slice(0, e.path.lastIndexOf("\\"))));
+    row.path = places.size === 1 ? [...places][0] : `${places.size} places`;
   }
   return rows;
 }
@@ -275,6 +280,17 @@ function mark(focus = false) {
   buttons();
 }
 
+/** Wat er in één keer is weggegaan: de mappen bij naam, de rest opgeteld. */
+function contents(row) {
+  if (!row.batch) return [];
+  const sum = (area, name) => {
+    const parts = row.parts.filter((e) => e.area === area);
+    return parts.length ? [`${name}: ${items(parts.length)}, ${size(total(parts))}`] : [];
+  };
+  const named = row.parts.filter((e) => !loose(e)).map((e) => `${e.name}, ${size(e.bytes)}: ${e.path}`);
+  return [el("ul", {}, ...[...sum("temp", "Temporary files"), ...sum("cache", "Caches"), ...named].map((text) => el("li", { textContent: text })))];
+}
+
 function details() {
   const row = current();
   const list = (reasons) => el("ul", {}, ...reasons.map((r) => el("li", { textContent: explain(r) })));
@@ -284,7 +300,7 @@ function details() {
     return $("#details").replaceChildren(el("h2", { textContent: TABS[tab][0] }), el("p", { textContent: about }));
   }
   if (tab === "log") {
-    const parts = [el("h2", { textContent: row.name }), el("p", { textContent: `${state(row)}. Removed on ${moment(row.at)}.` }), muted(row.path), list(row.why)];
+    const parts = [el("h2", { textContent: row.name }), el("p", { textContent: `${state(row)}. Removed on ${moment(row.at)}.` }), muted(row.path), list(row.why), ...contents(row)];
     if (row.can_restore) {
       const button = el("button", { type: "button", id: "restore", textContent: "Restore", disabled: working });
       button.addEventListener("click", () => restore(row));
@@ -301,6 +317,7 @@ function buttons() {
   const row = isFolder() ? current() : null;
   $("#scan").disabled = $("#add").disabled = $("#to-log").disabled = working;
   $("#open").disabled = working || !fresh || !row || row.label === "ghosts";
+  $("#quick").disabled = working || !fresh || !sure().length;
   $("#keep").disabled = working || !fresh || !row || !["leftover", "doubt"].includes(row.label);
   $("#keep span").textContent = row?.kept ? "Stop keeping" : "Always keep";
   // In Log en Broken entries zie je niet wat er gekozen is.
@@ -308,12 +325,14 @@ function buttons() {
   const all = pickable();
   $("#picks").hidden = !isFolder() || !report;
   $("#all").disabled = working || all.every((f) => chosen.has(f.path));
-  $("#all").title = EASY.includes(tab) ? "" : ONLY;
+  $("#all").title = all.length ? "" : "Nothing in this tab can be removed";
   $("#none").disabled = working || !chosen.size;
   if ($("#restore")) $("#restore").disabled = working;
 }
 
 const total = (rows) => rows.reduce((sum, row) => sum + (row.bytes ?? 0), 0);
+/** Wat Rust zeker genoeg vindt om met één klik mee te nemen. */
+const sure = () => report?.found.filter((f) => f.sure && !f.kept) ?? [];
 const picked = () => report?.found.filter((f) => chosen.has(f.path)) ?? [];
 
 function totals() {
@@ -325,7 +344,7 @@ function totals() {
     const other = rows.length - here.length;
     const fixed = rowsOf(tab).filter(blocked).length;
     $("#picks b").textContent = `${number(here.length)} of ${number(rowsOf(tab).length)} selected${here.length ? `, ${size(total(here))}` : ""}`;
-    $("#picks span").textContent = [other && `${number(other)} more in other tabs`, fresh && EASY.includes(tab) && fixed && `${number(fixed)} can't be removed now`].filter(Boolean).join(" · ");
+    $("#picks span").textContent = [other && `${number(other)} more in other tabs`, fresh && fixed > 0 && `${number(fixed)} can't be removed now`].filter(Boolean).join(" · ");
   }
   buttons();
 }
@@ -349,61 +368,96 @@ async function keep() {
   if (document.activeElement === document.body) $('tbody tr[tabindex="0"]')?.focus();
 }
 
-/** Vraagt of je het zeker weet, met de redenen erbij. Twijfelgevallen staan bovenaan. */
-function confirmed(rows) {
+/** Een vraag met een lijst. Met `check` moet je eerst een vakje aanvinken. */
+function ask({ title, text, rows, yes, check }) {
   const dialog = $("#confirm");
-  const doubts = rows.filter((f) => f.label === "doubt");
-  const many = rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
-  const one = rows.length === 1;
-  $("#confirm-title").textContent = doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${things(rows)} to the Recycle Bin?`;
-  const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${things(rows)}. See why below. `;
-  $("#confirm-text").textContent = `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.`;
-  $("#confirm-list").replaceChildren(
-    ...[...doubts, ...rows.filter((f) => f.label !== "doubt")].map((f) => {
-      const reasons = f.reasons.filter((r) => f.label === "doubt" || r.kind === "executables").map(explain);
-      return el("li", {}, el("b", { textContent: f.name }), ` ${where(f)}, ${size(f.bytes)}`, ...(f.label === "doubt" ? [el("em", { textContent: "Not sure" })] : []), ...reasons.map((r) => el("small", { textContent: r })));
-    }),
-  );
-  $("#confirm-list").scrollTop = 0;
+  $("#confirm-title").textContent = title;
+  $("#confirm-text").textContent = text;
+  $("#confirm-list").replaceChildren(...rows);
+  $("#confirm-yes").textContent = yes;
   const input = $("#confirm-check input");
-  $("#confirm-check").hidden = !many;
-  $("#confirm-check span").textContent = "I have checked the whole list";
+  $("#confirm-check").hidden = !check;
+  $("#confirm-check span").textContent = check ?? "";
   input.checked = false;
-  $("#confirm-yes").disabled = many;
+  $("#confirm-yes").disabled = Boolean(check);
   input.onchange = () => ($("#confirm-yes").disabled = !input.checked);
   dialog.returnValue = "no";
   dialog.showModal();
+  $("#confirm-list").scrollTop = 0;
   $("#confirm-no").focus();
-  // Rust weigert twijfel en grote aantallen als `reviewed` niet klopt.
-  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes" && { reviewed: doubts.length > 0 || input.checked }), { once: true }));
+  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), { once: true }));
 }
 
+/** Vraagt of je het zeker weet, met de redenen erbij. Twijfelgevallen staan bovenaan. */
 async function trash() {
   const rows = picked();
   if ($("#trash").disabled || !rows.length) return;
-  const answer = await confirmed(rows);
-  if (!answer) return;
-  await busy("Checking everything once more…", async () => {
-    const outcomes = await invoke("trash_folders", { paths: rows.map((f) => f.path), reviewed: answer.reviewed });
+  const doubts = rows.filter((f) => f.label === "doubt");
+  const many = rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
+  const one = rows.length === 1;
+  const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${things(rows)}. See why below. `;
+  const yes = await ask({
+    title: doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${things(rows)} to the Recycle Bin?`,
+    text: `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.`,
+    rows: [...doubts, ...rows.filter((f) => f.label !== "doubt")].map((f) => {
+      const reasons = f.reasons.filter((r) => f.label === "doubt" || r.kind === "executables").map(explain);
+      return el("li", {}, el("b", { textContent: f.name }), ` ${where(f)}, ${size(f.bytes)}`, ...(f.label === "doubt" ? [el("em", { textContent: "Not sure" })] : []), ...reasons.map((r) => el("small", { textContent: r })));
+    }),
+    yes: "Move to Recycle Bin",
+    check: many ? "I have checked the whole list" : null,
+  });
+  // Rust weigert twijfel en grote aantallen zonder deze bevestiging.
+  if (yes) await remove(rows, { reviewed: doubts.length > 0 || many, quick: false });
+}
+
+/** Eén klik: alleen wat zeker genoeg is, opgeteld per soort. */
+async function quick() {
+  if ($("#quick").disabled) return;
+  // Grote caches als laatste: past niet alles in de prullenbak, dan is de rest al weg.
+  const last = (f) => (f.area === "cache" ? 1 + (f.bytes ?? 0) : 0);
+  const rows = sure().sort((a, b) => last(a) - last(b));
+  const room = await invoke("bin_room");
+  const tight = total(rows) > room ? ` Your Recycle Bin only has room for ${size(room)} now, so part of the largest cache will stay. Empty the Recycle Bin and run Quick clean again to get the rest.` : "";
+  const line = (name, about, list) => (list.length ? [el("li", {}, el("b", { textContent: name }), ` ${things(list)}, ${size(total(list))}`, el("small", { textContent: about }))] : []);
+  const left = rows.filter((f) => !loose(f));
+  const yes = await ask({
+    title: `Quick clean: ${size(total(rows))}`,
+    text: `Only things CleanUp is sure about. Anything in use stays. Everything goes to the Recycle Bin, and you can restore it all at once from the Log.${tight}`,
+    rows: [
+      ...line("Caches", "Your programs make these again. Some things may load slower the first time. Close your browsers and games first to clean more.", rows.filter((f) => f.area === "cache")),
+      ...line("Old temporary files", "Not touched since your laptop last started.", rows.filter((f) => f.area === "temp")),
+      ...line("Leftovers", `The program is gone and nothing changed for 90 days, or the folder is empty: ${left.map((f) => f.name).join(", ")}`, left),
+    ],
+    yes: "Clean",
+  });
+  if (yes) await remove(rows, { reviewed: true, quick: true });
+}
+
+const remove = (rows, options) =>
+  busy("Checking everything once more…", async () => {
+    const outcomes = await invoke("trash_folders", { paths: rows.map((f) => f.path), ...options });
+    const row = new Map(rows.map((f) => [f.path, f]));
     const gone = outcomes.filter((o) => !o.refused);
     const stayed = outcomes.filter((o) => o.refused);
+    const partly = gone.filter((o) => o.left);
     const away = new Set(gone.map((o) => o.path));
-    const inside = gone.filter((o) => !rows.some((f) => f.path === o.path && f.area === "temp"));
+    const inside = gone.filter((o) => !loose(row.get(o.path)));
     report.found = report.found.filter((f) => !away.has(f.path) && !inside.some((o) => f.path.startsWith(`${o.path}\\`)));
-    const kind = (list) => things(list.map((o) => rows.find((f) => f.path === o.path)));
+    const kind = (list) => things(list.map((o) => row.get(o.path)));
     chosen.clear();
     show();
     const text = gone.length ? `${kind(gone)} moved to the Recycle Bin, ${size(total(gone))}.` : "Nothing was removed.";
     say(text);
-    if (stayed.length) {
-      message(
-        text,
-        el("p", { textContent: `${kind(stayed)} stayed in place:` }),
-        el("ul", {}, ...stayed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))),
-      );
-    }
+    const parts = [];
+    if (options.quick && gone.length) parts.push(el("p", { textContent: "The space is free once you empty the Recycle Bin. Check first that everything still works." }));
+    const names = (list) => list.map((o) => `${o.name} (${items(o.left)})`).join(", ");
+    const full = partly.filter((o) => o.full);
+    const used = partly.filter((o) => !o.full);
+    if (full.length) parts.push(el("p", { textContent: `The Recycle Bin is full, so this stayed: ${names(full)}. Empty it, scan and try again.` }));
+    if (used.length) parts.push(el("p", { textContent: `Parts that are in use stayed: ${names(used)}.` }));
+    if (stayed.length) parts.push(el("p", { textContent: `${kind(stayed)} stayed in place:` }), el("ul", {}, ...stayed.map((o) => el("li", { textContent: `${o.name}: ${explain(o.refused)}` }))));
+    if (parts.length) message(text, ...parts);
   });
-}
 
 const restore = (entry) =>
   busy("Restoring…", async () => {
@@ -488,6 +542,7 @@ const ACTIONS = {
   open: run(openFolder),
   keep: run(keep),
   trash: run(trash),
+  quick: run(quick),
   all: selectAll,
   log: run(() => !working && go("log")),
   clear: selectNone,
@@ -495,7 +550,7 @@ const ACTIONS = {
   update: () => $("#find-update").click(),
   about: () => message($("#version").textContent, el("p", { textContent: "Finds leftovers of uninstalled programs. You choose what goes, and everything goes to the Recycle Bin." }), el("p", { textContent: "Locations of saved games: Ludusavi Manifest (MIT)." })),
 };
-for (const id of ["scan", "add", "open", "keep", "trash", "all", "none"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
+for (const id of ["scan", "add", "open", "keep", "trash", "all", "none", "quick"]) $(`#${id}`).addEventListener("click", ACTIONS[id]);
 $("#to-log").addEventListener("click", ACTIONS.log);
 listen("menu", ({ payload }) => {
   if (!document.querySelector("dialog[open]")) ACTIONS[payload]?.();

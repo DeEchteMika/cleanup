@@ -4,7 +4,7 @@ export const TABS = {
   all: ["All", "Everything CleanUp looked at. Click a column to sort."],
   leftover: ["Leftovers", "Probably left behind: the program seems to be gone, and there is no reason to keep the folder."],
   doubt: ["Not sure", "Unknown, changed recently, or it may hold something personal. You can remove these, but CleanUp shows you why it isn't sure first."],
-  temp: ["Temporary", "Files that programs left in the Temp folder. Old means: not touched since your laptop last started, and not in the last day. Select all takes everything that can go."],
+  temp: ["Temporary", "Files that programs left in the Temp folder. Old means: not touched since your laptop last started, and not in the last day. Caches are files that programs make again by themselves."],
   kept: ["Always keep", "Chosen by you. These folders can't be removed until you turn that off."],
   inUse: ["In use", "Belongs to something that is still on your laptop. These folders always stay."],
   protected: ["Protected", "Part of Windows, drivers, or shared by several programs. These folders always stay."],
@@ -22,6 +22,7 @@ export const AREAS = {
   programFilesX86: "Program Files (x86)",
   commonFiles: "Common Files",
   temp: "Temp",
+  cache: "Cache",
 };
 
 export const SOURCES = {
@@ -45,6 +46,9 @@ export const days = (n) => (n === 0 ? "Today" : n === 1 ? "Yesterday" : n < 60 ?
 export const TEMP = { leftover: "Old", doubt: "Not sure", inUse: "In use" };
 
 const REASONS = {
+  cacheGraphics: () => "Prepared graphics of your games. Your games make them again, so they may load slower the first time.",
+  cacheWeb: () => "Copies of pages and pictures, which are downloaded again. You stay signed in. Close the program first, or this stays in place.",
+  cachePackages: () => "Downloaded packages. They are downloaded again when you need them.",
   oldTemp: () => "Temporary, and nothing has touched it since your laptop last started.",
   sinceStart: () => "Created or changed since your laptop last started, or in the last day. A program may still need it.",
   program: (d) => `Belongs to ${d}, which is still installed.`,
@@ -84,6 +88,7 @@ const REASONS = {
 
 // Waarom iets niet kan. Alles wat hier niet staat, is een gewone reden van hierboven.
 const PROBLEMS = {
+  cacheBusy: () => "This was used in the last ten minutes. Try again later.",
   oldResults: () => "These are the results of last time. You can remove things after a new scan.",
   busy: () => "CleanUp is still busy with something else.",
   failed: (d) => `That didn't work.${d ? ` Windows says: ${d}` : ""}`,

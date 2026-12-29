@@ -1,3 +1,4 @@
+mod caches;
 mod custom;
 mod facts;
 mod judge;
@@ -138,9 +139,10 @@ fn forget_folder(app: AppHandle, path: PathBuf) -> Result<(), Reason> {
     store.save_folders(&folders).map_err(|_| reason("noSave", ""))
 }
 
+/// `quick`: de snelle opruiming. Dan mag alleen mee wat Rust zelf zeker genoeg vindt, en hoef je niet elke map te bekijken.
 /// `reviewed`: je hebt bevestigd dat je de lijst bekeken hebt. Verplicht bij twijfel en bij een grote opruiming.
 #[tauri::command]
-async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf>, reviewed: bool) -> Result<Vec<Outcome>, Reason> {
+async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf>, reviewed: bool, quick: bool) -> Result<Vec<Outcome>, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
     let mut chosen: Vec<(Found, bool)> = Vec::new();
     {
@@ -155,14 +157,17 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     }
     let bytes: u64 = chosen.iter().filter_map(|(f, _)| f.bytes).sum();
     let doubt = chosen.iter().any(|(f, _)| f.label == Label::Doubt);
-    if !reviewed && (doubt || chosen.len() > MANY_FOLDERS || bytes > MANY_BYTES) {
+    if quick && chosen.iter().any(|(f, _)| !f.sure || f.kept) {
+        return Err(reason("notAllowed", ""));
+    }
+    if !reviewed && !quick && (doubt || chosen.len() > MANY_FOLDERS || bytes > MANY_BYTES) {
         return Err(reason("notReviewed", ""));
     }
     let window = app.clone();
     let moving = &app.state::<Moving>().0;
     moving.store(true, Ordering::SeqCst);
     let outcomes = work(move || {
-        remove::to_bin(&chosen, &window.state::<Store>(), |done, total| {
+        remove::to_bin(&chosen, quick, &window.state::<Store>(), |done, total| {
             let _ = window.emit("trashing", (done, total));
         })
     })
@@ -173,6 +178,11 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
     last.lock().unwrap().found.retain(|f| !outcomes.iter().any(|o| o.refused.is_none() && f.path.starts_with(&o.path)));
     remember(&app);
     Ok(outcomes)
+}
+
+#[tauri::command]
+async fn bin_room() -> Result<u64, Reason> {
+    work(remove::room).await?
 }
 
 #[tauri::command]
@@ -239,7 +249,7 @@ pub fn run() {
                 let _ = window.emit("wait", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, get_log, restore, find_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_scan, last_report, open_folder, get_folders, add_folder, forget_folder, set_kept, trash_folders, bin_room, get_log, restore, find_update, install_update])
         .run(tauri::generate_context!())
         .expect("CleanUp could not start");
 }

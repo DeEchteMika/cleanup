@@ -32,6 +32,8 @@ pub enum Area {
     Custom,
     /// De map Temp. Hier staan ook losse bestanden.
     Temp,
+    /// Een cache uit de vaste lijst in `caches`.
+    Cache,
 }
 
 /// Het venster maakt er een zin van.
@@ -199,6 +201,25 @@ pub fn judge_temp(path: &str, facts: &Facts, contents: &Contents, before: System
     if reasons.is_empty() { (Label::Leftover, vec![reason("oldTemp", "")]) } else { (Label::Doubt, reasons) }
 }
 
+/// Zo lang moet een rest al stil liggen voor de snelle opruiming.
+const SURE_DAYS: u64 = 90;
+
+/// Mag dit mee met één klik, zonder dat je elke map bekijkt? Strenger dan "Leftover".
+pub fn sure(area: Area, label: Label, reasons: &[Reason], files: Option<u64>, age: Option<u64>) -> bool {
+    if label != Label::Leftover {
+        return false;
+    }
+    match area {
+        Area::Temp | Area::Cache => true,
+        // Jouw eigen mappen kies je zelf.
+        Area::Custom => false,
+        _ => {
+            let proof = reasons.iter().any(|r| ["goneProgram", "goneReference", "goneTrace"].contains(&r.kind));
+            files == Some(0) || (proof && age.is_some_and(|days| days >= SURE_DAYS))
+        }
+    }
+}
+
 /// Dubbele redenen weg, en niet meer dan een handvol.
 fn tidy(reasons: Vec<Reason>) -> Vec<Reason> {
     let mut out: Vec<Reason> = Vec::new();
@@ -331,6 +352,24 @@ mod tests {
     use crate::facts::{Program, Reference, Trace};
 
     const LOCAL: &str = r"C:\Users\ik\AppData\Local";
+
+    #[test]
+    fn only_sure_things_go_with_one_click() {
+        let proof = [reason("goneTrace", "x")];
+        let check = |area, label, reasons: &[Reason], files, age| sure(area, label, reasons, Some(files), age);
+        assert!(check(Area::Local, Label::Leftover, &proof, 5, Some(90)));
+        assert!(!check(Area::Local, Label::Leftover, &proof, 5, Some(89)));
+        assert!(!check(Area::Local, Label::Leftover, &proof, 5, None));
+        assert!(!check(Area::Local, Label::Leftover, &[], 5, Some(900)));
+        assert!(check(Area::Local, Label::Leftover, &[reason("empty", "")], 0, None));
+        assert!(!check(Area::Custom, Label::Leftover, &proof, 5, Some(900)));
+        assert!(check(Area::Temp, Label::Leftover, &[], 5, Some(1)));
+        for label in [Label::Doubt, Label::InUse, Label::Protected] {
+            for area in [Area::Local, Area::Temp, Area::Cache] {
+                assert!(!check(area, label, &proof, 0, Some(900)));
+            }
+        }
+    }
 
     #[test]
     fn temporary_files() {

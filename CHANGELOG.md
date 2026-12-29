@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.6.0 (2026-12-29)
+
+- New button "Quick clean": one click removes everything CleanUp is sure about. That is caches, old temporary files, and leftovers of programs that are gone and haven't changed for 90 days
+- Quick clean never takes anything that is marked Not sure, In use, Protected or Always keep, or that is in a folder you added yourself
+- You first see what goes and how much space it takes. Everything goes to the Recycle Bin, is one line in the log, and can be restored all at once
+- CleanUp now finds caches of NVIDIA, AMD, Intel and DirectX, browsers, Discord, VS Code, Slack, Steam, Spotify, npm, pip and NuGet. You find them in the tab Temporary
+- Browser caches only go when the browser is closed. Passwords, bookmarks, cookies and offline data are never touched
+
+## v0.5.3 (2026-12-29)
+
+- "Select all" now works in every tab, also in All and Not sure. Folders CleanUp isn't sure about are still shown first, with the reasons, before anything is removed
+
 ## v0.5.2 (2026-12-29)
 
 - Fixed: after Select all in Temporary, you couldn't undo your selection in the other tabs. "Select all" and "Select none" are now two buttons in the same place in every tab with folders

@@ -4,6 +4,7 @@
 //! kan iets niet in de prullenbak, dan blijft het staan in plaats van definitief te verdwijnen.
 
 use crate::{
+    caches::{self, Kind},
     custom,
     facts::Facts,
     judge::{Area, Label, Reason, reason},
@@ -34,7 +35,7 @@ pub const MANY_BYTES: u64 = 5_000_000_000;
 
 /// Program Files en ProgramData zijn van alle gebruikers en vragen beheerdersrechten. Die blijven staan.
 pub fn allowed(area: Area) -> bool {
-    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom | Area::Temp)
+    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom | Area::Temp | Area::Cache)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -42,6 +43,10 @@ pub struct Outcome {
     pub path: PathBuf,
     pub name: String,
     pub bytes: u64,
+    /// Zoveel onderdelen van een cache bleven staan, meestal omdat ze in gebruik zijn.
+    pub left: usize,
+    /// Er bleef iets staan omdat de prullenbak vol is.
+    pub full: bool,
     /// None als het gelukt is.
     pub refused: Option<Reason>,
 }
@@ -157,6 +162,12 @@ impl Bin {
     }
 }
 
+/// Hoeveel er nog bij past in de prullenbak van de schijf waar AppData op staat.
+pub fn room() -> Result<u64, Reason> {
+    let bin = Bin::of(&place(Area::Local).ok_or(reason("binUnknown", ""))?)?;
+    Ok(bin.room.saturating_sub(bin.used))
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -224,25 +235,76 @@ fn complete(folder: &Path, files: u64, bytes: u64) -> bool {
 /// opnieuw geschreven wordt. Zo klein dat er tussen controleren en weggooien weinig tijd zit.
 const GROUP: usize = 20;
 
-pub fn to_bin(chosen: &[(Found, bool)], store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
+pub fn to_bin(chosen: &[(Found, bool)], quick: bool, store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
     let facts = Facts::collect();
     let start = now();
-    let temp = |found: &Found| found.area == Area::Temp;
+    // Bij de snelle opruiming hoort alles bij elkaar; anders alleen tijdelijke bestanden en caches.
+    let loose = |found: &Found| matches!(found.area, Area::Temp | Area::Cache);
     let mut out: Vec<Outcome> = Vec::new();
-    for same in chosen.chunk_by(|a, b| temp(&a.0) == temp(&b.0)) {
-        let batch = temp(&same[0].0).then_some(start);
-        for group in same.chunks(if batch.is_some() { GROUP } else { 1 }) {
+    for same in chosen.chunk_by(|a, b| a.0.area == b.0.area) {
+        let batch = (quick || loose(&same[0].0)).then_some(start);
+        for group in same.chunks(if same[0].0.area == Area::Temp { GROUP } else { 1 }) {
             progress(out.len(), chosen.len());
+            if let [(found, confirmed)] = group
+                && found.area == Area::Cache
+            {
+                out.push(cache_to_bin(found, *confirmed, store, batch));
+                continue;
+            }
             // Een zelf gekozen map moet nog steeds aan alle regels voldoen.
             let root = |found: &Found| if found.area == Area::Custom { custom::check(&found.root) } else { place(found.area).ok_or(reason("notAllowed", "")) };
-            out.extend(group_to_bin(group, root, &facts, store, batch));
+            out.extend(group_to_bin(group, |found, confirmed| check(found, &root(found)?, confirmed, &facts), store, batch));
         }
     }
     out
 }
 
-fn group_to_bin(group: &[(Found, bool)], root: impl Fn(&Found) -> Result<PathBuf, Reason>, facts: &Facts, store: &Store, batch: Option<i64>) -> Vec<Outcome> {
-    let checked: Vec<Result<(), Reason>> = group.iter().map(|(found, confirmed)| check(found, &root(found)?, *confirmed, facts)).collect();
+/// Een cache verandert steeds, dus daar vergelijken we niet met de scan. Wel moet hij nog in de vaste lijst staan.
+/// De map zelf blijft; alleen de inhoud gaat weg.
+fn cache_to_bin(found: &Found, confirmed: bool, store: &Store, batch: Option<i64>) -> Outcome {
+    let outcome = |bytes, left, full, refused| Outcome { path: found.path.clone(), name: found.name.clone(), bytes, left, full, refused };
+    let ready = || -> Result<Vec<(Found, bool)>, Reason> {
+        may(found, confirmed)?;
+        let cache = caches::find(&found.path).ok_or(reason("missing", ""))?;
+        if cache.kind != Kind::Graphics {
+            free(&found.path)?;
+        }
+        if cache.kind == Kind::Packages && measure(&found.path).touched.is_some_and(|t| t.elapsed().map_or(true, |d| d.as_secs() < 600)) {
+            return Err(reason("cacheBusy", ""));
+        }
+        let unknown = |_| reason("unreadable", "1");
+        let mut parts = Vec::new();
+        for entry in fs::read_dir(&found.path).map_err(unknown)? {
+            let entry = entry.map_err(unknown)?;
+            let contents = measure(&entry.path());
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let part = Found { root: found.path.clone(), name, path: entry.path(), bytes: Some(contents.bytes), files: Some(contents.files), ..found.clone() };
+            parts.push((part, confirmed));
+        }
+        Ok(parts)
+    };
+    let parts = match ready() {
+        Ok(parts) => parts,
+        Err(problem) => return outcome(found.bytes.unwrap_or(0), 0, false, Some(problem)),
+    };
+    let safe = |part: &Found, _| {
+        same_place(&part.path, &part.name, &found.path, true)?;
+        if measure(&part.path).links > 0 {
+            return Err(reason("links", "1"));
+        }
+        free(&part.path)
+    };
+    let results: Vec<Outcome> = parts.chunks(GROUP).flat_map(|group| group_to_bin(group, safe, store, batch)).collect();
+    let bytes = results.iter().filter(|o| o.refused.is_none()).map(|o| o.bytes).sum();
+    let left = results.iter().filter(|o| o.refused.is_some()).count();
+    let full = results.iter().any(|o| o.refused.as_ref().is_some_and(|r| r.kind == "binFull"));
+    // Niets weg: dan is de eerste reden de uitleg.
+    let refused = if left == results.len() { results.into_iter().find_map(|o| o.refused) } else { None };
+    outcome(if refused.is_some() { found.bytes.unwrap_or(0) } else { bytes }, left, full, refused)
+}
+
+fn group_to_bin(group: &[(Found, bool)], check: impl Fn(&Found, bool) -> Result<(), Reason>, store: &Store, batch: Option<i64>) -> Vec<Outcome> {
+    let checked: Vec<Result<(), Reason>> = group.iter().map(|(found, confirmed)| check(found, *confirmed)).collect();
     let fine: Vec<&Found> = group.iter().zip(&checked).filter(|(_, c)| c.is_ok()).map(|((found, _), _)| found).collect();
     // Samen moeten ze in de prullenbak passen. Eén keer vragen per groepje, want Windows doet daar lang over.
     let bytes = fine.iter().filter_map(|f| f.bytes).sum();
@@ -258,7 +320,7 @@ fn group_to_bin(group: &[(Found, bool)], root: impl Fn(&Found) -> Result<PathBuf
         .zip(checked)
         .map(|((found, _), check)| {
             let refused = check.and_then(|()| moved.next().unwrap_or(Err(reason("failed", "")))).err();
-            Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), refused }
+            Outcome { path: found.path.clone(), name: found.name.clone(), bytes: found.bytes.unwrap_or(0), left: 0, full: false, refused }
         })
         .collect()
 }
@@ -313,7 +375,7 @@ pub fn restore(store: &Store, ids: &[u64], progress: impl Fn(usize, usize)) -> R
         progress(out.len(), ids.len());
         let item = entry.trash.as_ref().and_then(|id| bin.remove(id));
         let refused = put_back(entry, item).err();
-        out.push(Outcome { path: entry.path.clone(), name: entry.name.clone(), bytes: entry.bytes, refused });
+        out.push(Outcome { path: entry.path.clone(), name: entry.name.clone(), bytes: entry.bytes, left: 0, full: false, refused });
     }
     store.save_log(&log).map_err(|_| reason("noLog", ""))?;
     Ok(out)
@@ -355,6 +417,7 @@ mod tests {
             age: Some(100),
             kept: false,
             can_trash: true,
+            sure: false,
         }
     }
 
@@ -363,7 +426,7 @@ mod tests {
     }
 
     fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
-        let out = group_to_bin(&[(found.clone(), confirmed)], |_| Ok(root.into()), facts, store, None);
+        let out = group_to_bin(&[(found.clone(), confirmed)], |f, c| check(f, root, c, facts), store, None);
         out[0].refused.clone().map_or(Ok(()), Err)
     }
 
@@ -523,16 +586,16 @@ mod tests {
             .collect();
         // Net gemaakt, dus nog in gebruik: niets gaat weg.
         let refused = |out: &[Outcome]| out.iter().map(|o| o.refused.as_ref().map_or("ok", |r| r.kind)).collect::<Vec<_>>();
-        assert_eq!(refused(&group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1))), ["notAllowed"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1))), ["notAllowed"; 5]);
         let group: Vec<(Found, bool)> = group.into_iter().map(|(f, c)| (Found { area: Area::Local, ..f }, c)).collect();
         // Buiten Temp kan een los bestand nooit weg.
         let group: Vec<_> = group.into_iter().map(|(f, c)| (Found { label: Label::Doubt, ..f }, c)).collect();
-        assert_eq!(refused(&group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1))), ["moved"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1))), ["moved"; 5]);
         age(&paths);
         let group: Vec<_> = paths.iter().map(|p| (look_again(&found(Area::Temp, p, Label::Doubt), &Facts::default()), false)).collect();
         assert!(group.iter().all(|(f, _)| f.label == Label::Leftover));
         let open = fs::File::open(&paths[2]).unwrap();
-        let out = group_to_bin(&group, |_| Ok(root.clone()), &Facts::default(), &store, Some(1));
+        let out = group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Some(1));
         drop(open);
         assert_eq!(refused(&out), ["ok", "ok", "fileInUse", "ok", "ok"]);
         assert_eq!(paths.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, false, true, false, false]);

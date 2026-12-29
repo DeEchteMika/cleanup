@@ -66,7 +66,9 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 
 ## Veiligheid bij weggooien
 
-- Niets is vooraf aangevinkt en er is geen knop "alles opruimen". (De één-klik-knop uit de stappen hieronder verandert dit; die krijgt strengere regels.)
+- Niets is vooraf aangevinkt.
+- Quick clean neemt alleen mee wat Rust zelf zeker genoeg vindt (`judge::sure`): caches, oude Temp, lege mappen, en resten met bewijs die 90 dagen niet gewijzigd zijn. Nooit twijfel, nooit uit eigen mappen.
+- Caches komen uit een vaste lijst met precieze plekken (`caches.rs`). Een map die toevallig Cache heet telt niet. Service Worker, IndexedDB en cookies blijven staan.
 - Alles gaat naar de prullenbak. Past iets daar niet in, dan blijft het staan.
 - Een volle prullenbak kan oudere inhoud kwijtraken. Daarom moet het er samen met wat er al in zit bij passen.
 - Vlak voor het weggooien worden alle controles opnieuw gedaan. Is er iets veranderd of in gebruik, dan blijft de map staan.
@@ -91,8 +93,9 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.5: Temp en openen**: Temp opruimen in een eigen tabblad, scannen bij het openen met intussen de vorige uitslag
 - [x] **v0.5.1: Select all**: knop met het aantal en de grootte erbij, voor Temp en Leftovers; icoon nu een rode map met vuur
 - [x] **v0.5.2: selecteren gerepareerd**: Select all en Select none in elk tabblad op dezelfde plek
-- [ ] **Eén-klik-knop** (wens van de gebruiker, plek in de volgorde nog kiezen): één klik en de app ruimt zelf zo veel mogelijk op, met een zo klein mogelijke kans op schade. Uitgangspunt: alleen "Leftovers" en oude Temp, nooit "Not sure"; alle controles blijven gelden; alles via de prullenbak en als één regel in het logboek, samen terug te zetten. Uitzoeken: welke resten zeker genoeg zijn (bijvoorbeeld meerdere bewijzen en lang niet gewijzigd), en welke caches veilig mee kunnen
-- [ ] **v0.6: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
-- [ ] **v0.7: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
+- [x] **v0.5.3: Select all in elk tabblad**
+- [x] **v0.6: Quick clean en caches**: één klik voor alles wat zeker is; caches uit een vaste lijst
+- [ ] **v0.7: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
+- [ ] **v0.8: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten
