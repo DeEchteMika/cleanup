@@ -693,17 +693,30 @@ const restore = (entry) =>
 /* ---------- Waar zoeken ---------- */
 
 const ticks = () => [...document.querySelectorAll("#places input")];
+const windows = () => drives.find((d) => d.windows)?.path;
+const others = () => drives.filter((d) => !d.windows).map((d) => d.path);
 const remember = () => {
-  localStorage.setItem("off", JSON.stringify(ticks().filter((b) => !b.checked && !drives.includes(b.value)).map((b) => b.value)));
-  // Schijven staan uit tot je ze kiest, dus daarvan onthouden we wat aan staat.
-  localStorage.setItem("drives", JSON.stringify(ticks().filter((b) => b.checked && drives.includes(b.value)).map((b) => b.value)));
+  // Andere schijven staan uit tot je ze kiest, dus daarvan onthouden we wat aan staat. Al het andere staat aan tot je het uitzet.
+  const [off, on] = [ticks().filter((b) => !b.checked && !others().includes(b.value)), ticks().filter((b) => b.checked && others().includes(b.value))];
+  localStorage.setItem("off", JSON.stringify(off.map((b) => b.value)));
+  localStorage.setItem("drives", JSON.stringify(on.map((b) => b.value)));
 };
+
+/** De vaste plekken staan allemaal op de schijf van Windows. */
+function standard() {
+  const input = ticks().find((b) => b.value === windows());
+  $("#standard").disabled = Boolean(input) && !input.checked;
+}
 
 function showDrives(on) {
   // Heb je de hele schijf al zelf toegevoegd, dan hoeft hij hier niet nog eens.
-  const rest = drives.filter((path) => !own.includes(path));
-  $("#drives div").replaceChildren(...rest.map((path) => el("label", {}, el("input", { type: "checkbox", value: path, checked: on.includes(path) }), `Drive ${path}`)));
+  const rest = drives.filter((d) => !own.includes(d.path));
+  const about = (d) => (d.windows ? "Turn this off to skip every place below" : "CleanUp looks at the folders on this drive");
+  $("#drives div").replaceChildren(
+    ...rest.map((d) => el("label", { title: about(d) }, el("input", { type: "checkbox", value: d.path, checked: on.includes(d.path) }), `Drive ${d.path}${d.windows ? " (Windows)" : ""}`)),
+  );
   $("#drives").hidden = !rest.length;
+  standard();
 }
 
 function showOwn(off = ticks().filter((b) => !b.checked).map((b) => b.value)) {
@@ -742,9 +755,9 @@ async function addFolder() {
 function scan(auto = false) {
   if (working) return;
   const on = ticks().filter((b) => b.checked).map((b) => b.value);
-  const areas = on.filter((value) => value in AREAS);
-  const mine = on.filter((value) => own.includes(value) || drives.includes(value));
-  if (!on.length) return auto ? undefined : message("Choose at least one place to look on the left.");
+  const areas = $("#standard").disabled ? [] : on.filter((value) => value in AREAS);
+  const mine = on.filter((value) => own.includes(value) || others().includes(value));
+  if (!areas.length && !mine.length) return auto ? undefined : message("Choose at least one place to look on the left.");
   const job = async () => {
     if (!auto && viewing) setView(false);
     fresh = false;
@@ -847,7 +860,10 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("contextmenu", (event) => event.preventDefault());
-$("#places").addEventListener("change", remember);
+$("#places").addEventListener("change", () => {
+  remember();
+  standard();
+});
 $("#places").addEventListener("submit", (event) => event.preventDefault());
 
 listen("progress", ({ payload: [done, all] }) => {
@@ -899,5 +915,6 @@ try {
 } catch {
   // Dan staan ze uit.
 }
+if (!off.includes(windows())) on.push(windows());
 showDrives(on);
 scan(true);

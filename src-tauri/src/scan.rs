@@ -3,7 +3,7 @@
 use crate::{
     caches, custom,
     facts::{Facts, Ghost, dead_target, shortcut_folders, shortcuts_in},
-    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, stays, sure},
+    judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, secret, stays, sure},
     names::{normal, squash},
     remove::shared,
     saves::game_in,
@@ -76,7 +76,7 @@ fn personal(name: &str, folder: bool) -> bool {
     if folder {
         // "Saved Games", "SAVEDGAMES" en "save_games" zijn hetzelfde.
         // "User Data" is het profiel van een browser; alleen "userdata" is van Steam.
-        if name.eq_ignore_ascii_case("userdata") {
+        if name.eq_ignore_ascii_case("userdata") || secret(name) {
             return true;
         }
         let name = squash(name);
@@ -300,7 +300,9 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
     // Snelkoppelingen die het doen, hoeven niet in beeld.
     found.retain(|f| !matches!(f.area, Area::Shortcut | Area::SharedShortcut) || f.label != Label::InUse);
     found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    Report { found, ghosts: facts.ghosts(), failed }
+    // De lijst van Windows hoort bij de schijf van Windows.
+    let ghosts = if areas.is_empty() { Vec::new() } else { facts.ghosts() };
+    Report { found, ghosts, failed }
 }
 
 #[cfg(test)]
@@ -309,7 +311,7 @@ mod tests {
 
     #[test]
     fn personal_things() {
-        for name in ["saves", "scenes", "SaveGames", "SAVEDGAMES", "Saved Games", "save_games", "76561190000000000", "Screenshots", ".git"] {
+        for name in ["saves", "scenes", "SaveGames", "SAVEDGAMES", "Saved Games", "save_games", "76561190000000000", "Screenshots", ".git", ".aws", ".claude", ".tauri"] {
             assert!(personal(name, true), "{name}");
         }
         for name in ["ER0000.sl2", "Bookmarks", "Login Data", "id_rsa", "cv.docx"] {

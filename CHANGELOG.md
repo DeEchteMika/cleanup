@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.1 (2026-12-29)
+
+- All drives in your laptop are now in one list, with the Windows drive on top. Turn that one off to look only at another drive
+- A folder that holds something like `.aws` or `.claude` inside it is always "Not sure"
+
 ## v0.9.0 (2026-12-29)
 
 - New place to look: hidden program folders in your user folder, such as `.program`. They are always "Not sure" when there are files in them, because programs keep settings and sometimes passwords there

@@ -44,7 +44,11 @@
 
     <div id="body">
       <form id="places" aria-label="Where to look">
-        <fieldset>
+        <fieldset id="drives" hidden>
+          <legend title="Your own files can be on other drives too, so CleanUp never picks anything there by itself. A full drive can take a while.">Drives</legend>
+          <div></div>
+        </fieldset>
+        <fieldset id="standard">
           <legend>Where to look</legend>
           <label><input type="checkbox" value="roaming" checked />AppData\Roaming</label>
           <label><input type="checkbox" value="local" checked />AppData\Local</label>
@@ -58,10 +62,6 @@
           <label><input type="checkbox" value="cache" checked />Caches</label>
           <label title="Folders in your user folder that start with a dot. Folders with keys and passwords, such as .ssh and .claude, are always protected."><input type="checkbox" value="home" checked />Hidden program folders</label>
           <label title="Shortcuts on your desktop and in the Start menu to programs that are gone"><input type="checkbox" value="shortcut" checked />Dead shortcuts</label>
-        </fieldset>
-        <fieldset id="drives" hidden>
-          <legend title="Your own files can be here too, so CleanUp never picks anything here by itself. A full drive can take a while.">Other drives</legend>
-          <div></div>
         </fieldset>
         <fieldset>
           <legend>Your folders</legend>

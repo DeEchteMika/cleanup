@@ -128,10 +128,10 @@ fn get_folders(app: AppHandle) -> Result<Vec<PathBuf>, Reason> {
     app.state::<Store>().folders().map_err(|_| reason("foldersUnreadable", ""))
 }
 
-/// Schijven naast die van Windows, om aan te vinken.
+/// Alle vaste schijven, om aan te vinken.
 #[tauri::command]
-async fn get_drives() -> Result<Vec<PathBuf>, Reason> {
-    work(custom::drives).await
+async fn get_drives() -> Result<Vec<custom::Drive>, Reason> {
+    work(custom::all_drives).await
 }
 
 /// Windows vraagt om een map. Het venster kan zelf geen pad opgeven.

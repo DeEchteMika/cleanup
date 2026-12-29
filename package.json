@@ -1,7 +1,7 @@
 {
   "name": "cleanup",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.1",
   "type": "module",
   "scripts": { "tauri": "tauri",
     "release": "node release.mjs" },

@@ -15,8 +15,26 @@ use windows::{
     core::HSTRING,
 };
 
-/// Vaste schijven naast die van Windows. Usb-sticks en netwerkschijven horen hier niet bij.
+#[derive(serde::Serialize)]
+pub struct Drive {
+    path: PathBuf,
+    /// Hier staat Windows op. Daarvan kijken we alleen op de vaste plekken, niet naar alle mappen.
+    windows: bool,
+}
+
+/// Alle vaste schijven. Usb-sticks en netwerkschijven horen hier niet bij.
+pub fn all_drives() -> Vec<Drive> {
+    let windows = normal(&std::env::var("SystemDrive").unwrap_or_default());
+    let drives = fixed().into_iter().map(|path| Drive { windows: normal(&path.to_string_lossy()) == windows, path });
+    drives.filter(|d| d.windows || check(&d.path).is_ok()).collect()
+}
+
+/// Schijven naast die van Windows: daar kijken we naar alle mappen.
 pub fn drives() -> Vec<PathBuf> {
+    all_drives().into_iter().filter(|d| !d.windows).map(|d| d.path).collect()
+}
+
+fn fixed() -> Vec<PathBuf> {
     const FIXED: u32 = 3;
     let all = unsafe { GetLogicalDrives() };
     (0..26u8)
@@ -24,7 +42,6 @@ pub fn drives() -> Vec<PathBuf> {
         .map(|n| format!(r"{}:\", char::from(b'A' + n)))
         .filter(|drive| unsafe { GetDriveTypeW(&HSTRING::from(drive)) } == FIXED)
         .map(PathBuf::from)
-        .filter(|drive| check(drive).is_ok())
         .collect()
 }
 
@@ -128,6 +145,15 @@ mod tests {
         for folder in [r"g:\", r"g:\games", r"c:\games", r"c:\users\ik\documents\my games", r"c:\users\ik\appdata\local\ea", r"c:\windowsspullen"] {
             assert_eq!(kind(folder), "ok", "{folder}");
         }
+    }
+
+    #[test]
+    fn the_windows_drive_is_never_searched_as_a_whole() {
+        let all = all_drives();
+        assert_eq!(all.iter().filter(|d| d.windows).count(), 1);
+        let windows = all.into_iter().find(|d| d.windows).unwrap().path;
+        assert!(!drives().contains(&windows));
+        assert_eq!(check(&windows).unwrap_err().kind, "tooBroad");
     }
 
     #[test]

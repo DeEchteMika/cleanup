@@ -1,6 +1,6 @@
 [package]
 name = "cleanup"
-version = "0.9.0"
+version = "0.9.1"
 description = "CleanUp: find leftovers of uninstalled programs"
 edition = "2024"
 

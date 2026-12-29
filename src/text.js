@@ -85,7 +85,7 @@ const REASONS = {
   goneProgram: (d) => `${d} is no longer installed.`,
   goneReference: (d) => `Windows still points to a file that is gone: ${d}`,
   goneTrace: (d) => `You started this program once and it is gone now: ${d}`,
-  ownFolder: () => "It is on a drive or in a folder you chose yourself. Only you know if this can go.",
+  ownFolder: () => "It is on another drive or in a folder you chose yourself. Only you know if this can go.",
   empty: () => "There are no files in it.",
   save: (d) => `Holds saved games of ${d}.`,
   executables: (d) => `Note: there ${Number(d) === 1 ? "is" : "are"} still ${count(d, "program")} (.exe) in it.`,
