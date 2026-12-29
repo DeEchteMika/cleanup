@@ -1,5 +1,6 @@
 mod caches;
 mod custom;
+mod elevate;
 mod facts;
 mod icon;
 mod judge;
@@ -42,6 +43,11 @@ struct Moving(AtomicBool);
 
 fn busy<E>(_: E) -> Reason {
     reason("busy", "")
+}
+
+/// Ons venster, zodat een vraag van Windows ervoor komt te staan.
+fn handle(window: &WebviewWindow) -> isize {
+    window.hwnd().map_or(0, |h| h.0 as isize)
 }
 
 async fn work<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Result<T, Reason> {
@@ -151,7 +157,7 @@ fn forget_folder(app: AppHandle, path: PathBuf) -> Result<(), Reason> {
 /// `quick`: de snelle opruiming. Dan mag alleen mee wat Rust zelf zeker genoeg vindt, en hoef je niet elke map te bekijken.
 /// `reviewed`: je hebt bevestigd dat je de lijst bekeken hebt. Verplicht bij twijfel en bij een grote opruiming.
 #[tauri::command]
-async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf>, reviewed: bool, quick: bool) -> Result<Vec<Outcome>, Reason> {
+async fn trash_folders(app: AppHandle, view: WebviewWindow, lock: State<'_, Busy>, paths: Vec<PathBuf>, reviewed: bool, quick: bool) -> Result<Vec<Outcome>, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
     let mut chosen: Vec<(Found, bool)> = Vec::new();
     {
@@ -173,10 +179,11 @@ async fn trash_folders(app: AppHandle, lock: State<'_, Busy>, paths: Vec<PathBuf
         return Err(reason("notReviewed", ""));
     }
     let window = app.clone();
+    let owner = handle(&view);
     let moving = &app.state::<Moving>().0;
     moving.store(true, Ordering::SeqCst);
     let outcomes = work(move || {
-        remove::to_bin(&chosen, quick, &window.state::<Store>(), |done, total| {
+        remove::to_bin(&chosen, quick, owner, &window.state::<Store>(), |done, total| {
             let _ = window.emit("trashing", (done, total));
         })
     })
@@ -216,15 +223,16 @@ async fn bin_contents(app: AppHandle, lock: State<'_, Busy>) -> Result<Vec<Waiti
 
 /// `others`: ook wat niet door CleanUp is weggegooid. De vraag vooraf laat dat apart zien.
 #[tauri::command]
-async fn empty_bin(app: AppHandle, lock: State<'_, Busy>, others: bool) -> Result<Emptied, Reason> {
+async fn empty_bin(app: AppHandle, view: WebviewWindow, lock: State<'_, Busy>, others: bool) -> Result<Emptied, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
     // Eén keer te gebruiken: daarna moet je opnieuw kijken.
     let seen = std::mem::take(&mut *app.state::<Shown>().0.lock().unwrap());
+    let owner = handle(&view);
     let moving = &app.state::<Moving>().0;
     moving.store(true, Ordering::SeqCst);
     let window = app.clone();
     let result = work(move || {
-        remove::empty_bin(&seen, others, |done, total| {
+        remove::empty_bin(&seen, others, owner, |done, total| {
             let _ = window.emit("restoring", (done, total));
         })
     })
@@ -244,13 +252,14 @@ async fn get_log(app: AppHandle) -> Result<Vec<Logged>, Reason> {
 }
 
 #[tauri::command]
-async fn restore(app: AppHandle, lock: State<'_, Busy>, ids: Vec<u64>) -> Result<Vec<Outcome>, Reason> {
+async fn restore(app: AppHandle, view: WebviewWindow, lock: State<'_, Busy>, ids: Vec<u64>) -> Result<Vec<Outcome>, Reason> {
     let _busy = lock.0.try_lock().map_err(busy)?;
+    let owner = handle(&view);
     let moving = &app.state::<Moving>().0;
     moving.store(true, Ordering::SeqCst);
     let window = app.clone();
     let result = work(move || {
-        remove::restore(&window.state::<Store>(), &ids, |done, total| {
+        remove::restore(&window.state::<Store>(), &ids, owner, |done, total| {
             let _ = window.emit("restoring", (done, total));
         })
     })

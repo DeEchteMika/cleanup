@@ -1,6 +1,6 @@
 [package]
 name = "cleanup"
-version = "0.7.0"
+version = "0.8.0"
 description = "CleanUp: find leftovers of uninstalled programs"
 edition = "2024"
 
@@ -22,6 +22,7 @@ tauri-plugin-dialog = "2.9.0"
 # Niet lager dan 5.4.2: oudere versies kunnen iets definitief verwijderen als het niet in de prullenbak past.
 trash = "5.4.2"
 winreg = "0.56"
+windows-core = "0.62"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]

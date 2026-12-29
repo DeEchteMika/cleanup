@@ -80,7 +80,8 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - Boven 20 mappen of 5 GB vraagt de app een extra bevestiging.
 - De regels zitten in Rust en gelden altijd, wat het venster ook vraagt.
 - Hoofdmappen zoals AppData zelf kunnen nooit weg. Links naar andere mappen worden niet gevolgd.
-- De app draait zonder beheerdersrechten. Program Files en ProgramData zijn alleen te bekijken.
+- De app krijgt nooit beheerdersrechten, en er is geen eigen hulpje: de app staat in een map die elk programma kan aanpassen. Mappen in Program Files en ProgramData verplaatst Windows zelf, met zijn eigen vraag (`elevate.rs`). Ze gaan nooit mee in Quick clean.
+- Windows zou iets definitief verwijderen als het niet in de prullenbak kan. `OnlyRecycle` houdt dat tegen, en ook een map die intussen een link is geworden.
 - Het register wordt niet aangepast. Microsoft ondersteunt het opschonen daarvan niet.
 - Het logboek wordt bijgewerkt voordat er iets verplaatst wordt. Lukt dat niet, dan gebeurt er niets.
 
@@ -97,7 +98,7 @@ Deze gevallen worden tests. De verwachting is een eerste inschatting op basis va
 - [x] **v0.5.3: Select all in elk tabblad**
 - [x] **v0.6: Quick clean en caches**: één klik voor alles wat zeker is; caches uit een vaste lijst
 - [x] **v0.7: Overview en cirkel**: weggegooid per klik, terugzetten per groep; cirkel met de verdeling; openen gaat altijd goed, ook als er iets kapot is onthouden
-- [ ] **v0.8: beheerdersrechten**: voor alleen het weggooien uit Program Files en ProgramData, met een apart hulpje en de vraag van Windows
+- [x] **v0.8: Program Files en ProgramData**: Windows verplaatst ze zelf en vraagt toestemming
 - [ ] **v0.9: meer plekken**: andere schijven, verborgen programmamappen in je gebruikersmap (`.claude` en `.ssh` altijd beschermd), dode snelkoppelingen
 - [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

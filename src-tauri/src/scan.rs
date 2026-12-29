@@ -5,7 +5,7 @@ use crate::{
     facts::{Facts, Ghost},
     judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, stays, sure},
     names::{normal, squash},
-    remove::allowed,
+    remove::shared,
     saves::game_in,
 };
 use serde::Serialize;
@@ -36,8 +36,6 @@ pub struct Found {
     pub age: Option<u64>,
     /// Jij hebt gezegd: altijd houden.
     pub kept: bool,
-    /// Mag deze versie hier iets weggooien?
-    pub can_trash: bool,
     /// Zeker genoeg voor de snelle opruiming.
     pub sure: bool,
 }
@@ -233,7 +231,7 @@ fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Op
     let (files, age) = (contents.as_ref().map(|c| c.files), contents.as_ref().and_then(|c| c.age));
     Found {
         area: candidate.area,
-        sure: allowed(candidate.area) && sure(candidate.area, label, &reasons, files, age),
+        sure: !shared(candidate.area) && sure(candidate.area, label, &reasons, files, age),
         root: candidate.root.clone(),
         name: candidate.label.clone(),
         path: candidate.path.clone(),
@@ -243,7 +241,6 @@ fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Op
         files,
         age,
         kept: false,
-        can_trash: allowed(candidate.area),
     }
 }
 

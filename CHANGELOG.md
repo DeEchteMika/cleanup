@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.0 (2026-12-29)
+
+- You can now remove leftovers from Program Files, Common Files and ProgramData too
+- Windows itself asks for permission when that is needed, once for up to 20 folders. CleanUp never gets administrator rights
+- These folders also go to the Recycle Bin, and you can restore them. If Windows can't put one in the Recycle Bin, it stays in place
+- Quick clean never takes folders from these places
+
 ## v0.7.0 (2026-12-29)
 
 - New button "Overview": everything you removed, grouped per click, newest first. Restore a whole group with one button

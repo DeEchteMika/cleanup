@@ -6,6 +6,7 @@
 use crate::{
     caches::{self, Kind},
     custom,
+    elevate::{self, Job},
     facts::Facts,
     judge::{Area, Label, Reason, reason},
     names::normal,
@@ -33,9 +34,10 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 pub const MANY_FOLDERS: usize = 20;
 pub const MANY_BYTES: u64 = 5_000_000_000;
 
-/// Program Files en ProgramData zijn van alle gebruikers en vragen beheerdersrechten. Die blijven staan.
-pub fn allowed(area: Area) -> bool {
-    matches!(area, Area::Roaming | Area::Local | Area::LocalPrograms | Area::LocalLow | Area::Custom | Area::Temp | Area::Cache)
+/// Program Files en ProgramData zijn van alle gebruikers. Windows verplaatst die zelf en vraagt zo nodig toestemming.
+/// Ze gaan nooit mee in de snelle opruiming.
+pub fn shared(area: Area) -> bool {
+    matches!(area, Area::ProgramData | Area::ProgramFiles | Area::ProgramFilesX86 | Area::CommonFiles)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -55,9 +57,6 @@ pub struct Outcome {
 fn may(found: &Found, confirmed: bool) -> Result<(), Reason> {
     if found.kept {
         return Err(reason("kept", ""));
-    }
-    if !allowed(found.area) {
-        return Err(reason("needsAdmin", ""));
     }
     match found.label {
         Label::Leftover => Ok(()),
@@ -191,6 +190,8 @@ fn check(found: &Found, root: &Path, confirmed: bool, facts: &Facts) -> Result<(
 struct Run {
     group: i64,
     batch: Option<i64>,
+    /// Ons venster, voor de vraag van Windows. 0 als er geen venster is.
+    owner: isize,
 }
 
 /// Schrijft op wat er gaat gebeuren, en doet het dan pas. Lukt het opschrijven niet, dan gebeurt er niets.
@@ -216,19 +217,24 @@ fn move_all(chosen: &[&Found], store: &Store, run: Run) -> Result<Vec<Result<(),
     }));
     store.save_log(&log).map_err(no_log)?;
 
+    // Mappen van alle gebruikers gaan in één opdracht, zodat Windows maar één keer om toestemming vraagt.
+    let shared = chosen.iter().all(|f| shared(f.area));
+    let asked = if shared { elevate::run(Job::Recycle(chosen.iter().map(|f| f.path.clone()).collect()), run.owner) } else { Ok(()) };
     // Een groepje gaat in één opdracht; dat scheelt veel tijd. Wat dan nog staat, proberen we hieronder apart.
-    if chosen.len() > 1 {
+    if chosen.len() > 1 && !shared {
         let _ = trash::delete_all(chosen.iter().map(|f| &f.path));
     }
     let mut results = Vec::new();
     for entry in &mut log[first..] {
-        let result = if fs::symlink_metadata(&entry.path).is_ok() { trash::delete(&entry.path) } else { Ok(()) };
+        let result = if !shared && fs::symlink_metadata(&entry.path).is_ok() { trash::delete(&entry.path) } else { Ok(()) };
         let gone = fs::symlink_metadata(&entry.path).is_err();
         entry.state = if gone { State::Trashed } else { State::Failed };
         results.push(if gone {
             Ok(())
         } else if !complete(&entry.path, entry.files, entry.bytes) {
             Err(reason("partly", ""))
+        } else if shared {
+            Err(reason("noPermission", asked.clone().err().unwrap_or_default()))
         } else {
             Err(reason("failed", result.err().map(|e| e.to_string()).unwrap_or_default()))
         });
@@ -248,15 +254,18 @@ fn complete(folder: &Path, files: u64, bytes: u64) -> bool {
 /// opnieuw geschreven wordt. Zo klein dat er tussen controleren en weggooien weinig tijd zit.
 const GROUP: usize = 20;
 
-pub fn to_bin(chosen: &[(Found, bool)], quick: bool, store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
+pub fn to_bin(chosen: &[(Found, bool)], quick: bool, owner: isize, store: &Store, progress: impl Fn(usize, usize)) -> Vec<Outcome> {
     let facts = Facts::collect();
     let start = now();
     // Bij de snelle opruiming hoort alles bij elkaar; anders alleen tijdelijke bestanden en caches.
     let loose = |found: &Found| matches!(found.area, Area::Temp | Area::Cache);
     let mut out: Vec<Outcome> = Vec::new();
-    for same in chosen.chunk_by(|a, b| a.0.area == b.0.area) {
-        let run = Run { group: start, batch: (quick || loose(&same[0].0)).then_some(start) };
-        for group in same.chunks(if same[0].0.area == Area::Temp { GROUP } else { 1 }) {
+    // Eerst je eigen mappen, en alles waar Windows toestemming voor vraagt bij elkaar aan het eind.
+    let (all, own): (Vec<_>, Vec<_>) = chosen.iter().cloned().partition(|(found, _)| shared(found.area));
+    let chosen = [own, all].concat();
+    for same in chosen.chunk_by(|a, b| a.0.area == b.0.area || (shared(a.0.area) && shared(b.0.area))) {
+        let run = Run { group: start, batch: (quick || loose(&same[0].0)).then_some(start), owner };
+        for group in same.chunks(if same[0].0.area == Area::Temp || shared(same[0].0.area) { GROUP } else { 1 }) {
             progress(out.len(), chosen.len());
             if let [(found, confirmed)] = group
                 && found.area == Area::Cache
@@ -379,15 +388,32 @@ pub fn log(store: &Store) -> Result<Vec<Logged>, Reason> {
 }
 
 /// Zet terug wat bij deze nummers in het logboek hoort.
-pub fn restore(store: &Store, ids: &[u64], progress: impl Fn(usize, usize)) -> Result<Vec<Outcome>, Reason> {
+pub fn restore(store: &Store, ids: &[u64], owner: isize, progress: impl Fn(usize, usize)) -> Result<Vec<Outcome>, Reason> {
     let mut log = store.log().map_err(|_| reason("logUnreadable", store.place("log.json")))?;
     let bin = trash::os_limited::list().map_err(|_| reason("binUnknown", ""))?;
     let mut bin: HashMap<String, trash::TrashItem> = bin.into_iter().map(|item| (item.id.to_string_lossy().into_owned(), item)).collect();
     let mut out = Vec::new();
-    for entry in log.iter_mut().filter(|e| ids.contains(&e.id)) {
+    let mut chosen: Vec<(&mut Entry, Result<trash::TrashItem, Reason>)> = log
+        .iter_mut()
+        .filter(|e| ids.contains(&e.id))
+        .map(|entry| {
+            let item = entry.trash.as_ref().and_then(|id| bin.remove(id));
+            let item = ready(entry, item);
+            (entry, item)
+        })
+        .collect();
+    // Alles waar Windows toestemming voor kan vragen in één keer.
+    let ask: Vec<_> = chosen
+        .iter()
+        .filter(|(entry, _)| shared(entry.area))
+        .filter_map(|(_, item)| item.as_ref().ok())
+        .map(|item| (item.id.to_string_lossy().into_owned(), item.original_parent.clone(), item.name.to_string_lossy().into_owned()))
+        .collect();
+    let asked = if ask.is_empty() { Ok(()) } else { elevate::run(Job::Restore(ask), owner) };
+    for (entry, item) in &mut chosen {
         progress(out.len(), ids.len());
-        let item = entry.trash.as_ref().and_then(|id| bin.remove(id));
-        let refused = put_back(entry, item).err();
+        let item = std::mem::replace(item, Err(reason("notInBin", "")));
+        let refused = item.and_then(|item| put_back(entry, item, &asked)).err();
         out.push(Outcome { path: entry.path.clone(), name: entry.name.clone(), bytes: entry.bytes, left: 0, full: false, refused });
     }
     store.save_log(&log).map_err(|_| reason("noLog", ""))?;
@@ -442,7 +468,7 @@ pub fn look_in_bin(store: &Store) -> Result<Vec<Seen>, Reason> {
 
 /// Verwijdert definitief. Alleen wat in `seen` staat en nu nog precies hetzelfde in de prullenbak ligt;
 /// wat er intussen bij kwam, blijft liggen. Zonder `others` alleen wat CleanUp er zelf in deed.
-pub fn empty_bin(seen: &[Seen], others: bool, progress: impl Fn(usize, usize)) -> Result<Emptied, Reason> {
+pub fn empty_bin(seen: &[Seen], others: bool, owner: isize, progress: impl Fn(usize, usize)) -> Result<Emptied, Reason> {
     let list = || trash::os_limited::list().map_err(|_| reason("binUnknown", ""));
     let wanted: HashMap<&str, &Seen> = seen.iter().filter(|s| s.own || others).map(|s| (s.id.as_str(), s)).collect();
     let items: Vec<trash::TrashItem> = list()?
@@ -454,12 +480,20 @@ pub fn empty_bin(seen: &[Seen], others: bool, progress: impl Fn(usize, usize)) -
         // Mislukt een groepje, dan gaat de rest door. Hieronder tellen we wat er echt weg is.
         let _ = trash::os_limited::purge_all(group);
     }
-    let still: HashSet<String> = list()?.iter().map(|item| item.id.to_string_lossy().into_owned()).collect();
+    let ids = || -> Result<HashSet<String>, Reason> { Ok(list()?.iter().map(|item| item.id.to_string_lossy().into_owned()).collect()) };
+    let mut still = ids()?;
+    // Wat uit Program Files kwam, kan alleen weg met toestemming.
+    let stuck: Vec<String> = items.iter().map(|item| item.id.to_string_lossy().into_owned()).filter(|id| still.contains(id)).collect();
+    if !stuck.is_empty() {
+        let _ = elevate::run(Job::Purge(stuck), owner);
+        still = ids()?;
+    }
     let (left, gone): (Vec<_>, Vec<_>) = items.iter().map(|item| item.id.to_string_lossy().into_owned()).partition(|id| still.contains(id));
     Ok(Emptied { count: gone.len(), bytes: gone.iter().map(|id| wanted[id.as_str()].bytes).sum(), left: left.len() })
 }
 
-fn put_back(entry: &mut Entry, item: Option<trash::TrashItem>) -> Result<(), Reason> {
+/// Kan dit terug? Nog zonder iets te verplaatsen.
+fn ready(entry: &Entry, item: Option<trash::TrashItem>) -> Result<trash::TrashItem, Reason> {
     let item = item
         .filter(|item| entry.state == State::Trashed && normal(&item.original_path().to_string_lossy()) == normal(&entry.path.to_string_lossy()))
         .ok_or(reason("notInBin", ""))?;
@@ -470,8 +504,16 @@ fn put_back(entry: &mut Entry, item: Option<trash::TrashItem>) -> Result<(), Rea
     if !entry.path.parent().is_some_and(Path::is_dir) {
         return Err(reason("parentGone", ""));
     }
-    let result = trash::os_limited::restore_all([item]);
+    Ok(item)
+}
+
+/// `asked`: hoe het afliep bij wat Windows al verplaatst heeft.
+fn put_back(entry: &mut Entry, item: trash::TrashItem, asked: &Result<(), String>) -> Result<(), Reason> {
+    let result = if shared(entry.area) { Ok(()) } else { trash::os_limited::restore_all([item]) };
     if !entry.path.exists() {
+        if shared(entry.area) {
+            return Err(reason("noPermission", asked.clone().err().unwrap_or_default()));
+        }
         return Err(reason("failed", result.err().map(|e| e.to_string()).unwrap_or_default()));
     }
     entry.state = State::Restored;
@@ -494,7 +536,6 @@ mod tests {
             files: Some(1),
             age: Some(100),
             kept: false,
-            can_trash: true,
             sure: false,
         }
     }
@@ -504,12 +545,12 @@ mod tests {
     }
 
     fn one(found: &Found, root: &Path, confirmed: bool, facts: &Facts, store: &Store) -> Result<(), Reason> {
-        let out = group_to_bin(&[(found.clone(), confirmed)], |f, c| check(f, root, c, facts), store, Run { group: 1, batch: None });
+        let out = group_to_bin(&[(found.clone(), confirmed)], |f, c| check(f, root, c, facts), store, Run { group: 1, batch: None, owner: 0 });
         out[0].refused.clone().map_or(Ok(()), Err)
     }
 
     fn back(store: &Store, id: u64) -> Result<(), Reason> {
-        restore(store, &[id], |_, _| {})?.remove(0).refused.map_or(Ok(()), Err)
+        restore(store, &[id], 0, |_, _| {})?.remove(0).refused.map_or(Ok(()), Err)
     }
 
     fn sandbox(name: &str) -> PathBuf {
@@ -528,7 +569,9 @@ mod tests {
             assert_eq!(kind(may(&found(Area::Local, path, label), true)), "notAllowed");
         }
         for area in [Area::ProgramData, Area::ProgramFiles, Area::ProgramFilesX86, Area::CommonFiles] {
-            assert_eq!(kind(may(&found(area, path, Label::Leftover), true)), "needsAdmin");
+            assert_eq!(kind(may(&found(area, path, Label::Leftover), true)), "ok");
+            assert_eq!(kind(may(&found(area, path, Label::Protected), true)), "notAllowed");
+            assert!(shared(area));
         }
         assert_eq!(kind(may(&Found { kept: true, ..found(Area::Local, path, Label::Leftover) }, true)), "kept");
     }
@@ -648,6 +691,46 @@ mod tests {
         fs::remove_dir_all(format!(r"\\?\{}", root.display())).unwrap();
     }
 
+    /// Een nepmap heen en terug via Windows zelf. In ProgramData zonder vraag; in Program Files vraagt Windows
+    /// vier keer om toestemming. Aan het eind ligt de nepmap in de prullenbak.
+    fn trial(area: Area) {
+        let name = format!("Zqxnepmap {}", std::process::id());
+        let (work, root) = (sandbox("proef"), place(area).unwrap());
+        let (source, folder) = (work.join(&name), root.join(&name));
+        fs::create_dir_all(source.join("sub")).unwrap();
+        fs::write(source.join("sub/a.txt"), "abc").unwrap();
+        elevate::run(Job::Copy(source.clone(), root.clone()), 0).unwrap();
+        assert!(folder.join("sub/a.txt").exists(), "neerzetten is niet gelukt");
+        let before = contents(&folder);
+        let store = Store { folder: work.join("data") };
+        let start = look_again(&Found { root: root.clone(), ..found(area, &folder, Label::Doubt) }, &Facts::default());
+        println!("oordeel: {:?} {:?}", start.label, start.reasons);
+        assert!(!start.sure, "gaat nooit mee in Quick clean");
+        let gone = |round: u64| {
+            let out = to_bin(&[(start.clone(), true)], false, 0, &store, |_, _| {});
+            println!("weg {round}: {:?}", out[0].refused);
+            assert!(out[0].refused.is_none() && !folder.exists());
+            assert!(log(&store).unwrap()[0].can_restore, "niet in onze eigen prullenbak");
+        };
+        gone(1);
+        assert_eq!(kind(back(&store, 1)), "ok");
+        assert!(contents(&folder) == before);
+        gone(2);
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn trial_program_data() {
+        trial(Area::ProgramData);
+    }
+
+    #[test]
+    #[ignore = "Windows vraagt om toestemming; iemand moet op Ja klikken"]
+    fn trial_program_files() {
+        trial(Area::ProgramFiles);
+    }
+
     /// Losse bestanden samen heen en terug, met één ertussen die in gebruik is.
     #[test]
     #[ignore]
@@ -664,22 +747,22 @@ mod tests {
             .collect();
         // Net gemaakt, dus nog in gebruik: niets gaat weg.
         let refused = |out: &[Outcome]| out.iter().map(|o| o.refused.as_ref().map_or("ok", |r| r.kind)).collect::<Vec<_>>();
-        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) })), ["notAllowed"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1), owner: 0 })), ["notAllowed"; 5]);
         let group: Vec<(Found, bool)> = group.into_iter().map(|(f, c)| (Found { area: Area::Local, ..f }, c)).collect();
         // Buiten Temp kan een los bestand nooit weg.
         let group: Vec<_> = group.into_iter().map(|(f, c)| (Found { label: Label::Doubt, ..f }, c)).collect();
-        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) })), ["moved"; 5]);
+        assert_eq!(refused(&group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1), owner: 0 })), ["moved"; 5]);
         age(&paths);
         let group: Vec<_> = paths.iter().map(|p| (look_again(&found(Area::Temp, p, Label::Doubt), &Facts::default()), false)).collect();
         assert!(group.iter().all(|(f, _)| f.label == Label::Leftover));
         let open = fs::File::open(&paths[2]).unwrap();
-        let out = group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1) });
+        let out = group_to_bin(&group, |f, c| check(f, &root, c, &Facts::default()), &store, Run { group: 1, batch: Some(1), owner: 0 });
         drop(open);
         assert_eq!(refused(&out), ["ok", "ok", "fileInUse", "ok", "ok"]);
         assert_eq!(paths.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, false, true, false, false]);
         let logged = log(&store).unwrap();
         assert!(logged.len() == 4 && logged.iter().all(|l| l.can_restore && l.entry.batch == Some(1) && l.entry.group == Some(1)));
-        let out = restore(&store, &[1, 2, 3, 4], |_, _| {}).unwrap();
+        let out = restore(&store, &[1, 2, 3, 4], 0, |_, _| {}).unwrap();
         assert_eq!(refused(&out), ["ok"; 4]);
         assert!(paths.iter().all(|p| fs::read(p).unwrap() == b"abc"));
         fs::remove_dir_all(&root).unwrap();
@@ -712,7 +795,7 @@ mod tests {
         assert_eq!(names(&seen), [("eigen.tmp".into(), true, 3), ("vreemd.tmp".into(), false, 3)]);
         trash::delete(&paths[2]).unwrap();
         // Zonder vinkje: alleen het eigen bestand.
-        let done = empty_bin(&seen, false, |_, _| {}).unwrap();
+        let done = empty_bin(&seen, false, 0, |_, _| {}).unwrap();
         assert_eq!((done.count, done.bytes, done.left), (1, 3, 0));
         let now = look_in_bin(&store).unwrap();
         let ids: HashSet<String> = now.iter().map(|s| s.id.clone()).collect();
@@ -720,10 +803,10 @@ mod tests {
         assert_eq!(names(&mine(now)), [("later.tmp".into(), false, 3), ("vreemd.tmp".into(), false, 3)]);
         assert!(!log(&store).unwrap()[0].can_restore);
         // Met vinkje: ook het vreemde bestand, maar niet wat er later bij kwam.
-        assert_eq!(empty_bin(&seen, true, |_, _| {}).unwrap().count, 1);
+        assert_eq!(empty_bin(&seen, true, 0, |_, _| {}).unwrap().count, 1);
         let rest = mine(look_in_bin(&store).unwrap());
         assert_eq!(names(&rest), [("later.tmp".into(), false, 3)]);
-        assert_eq!(empty_bin(&rest, true, |_, _| {}).unwrap().count, 1);
+        assert_eq!(empty_bin(&rest, true, 0, |_, _| {}).unwrap().count, 1);
         fs::remove_dir_all(&root).unwrap();
     }
 

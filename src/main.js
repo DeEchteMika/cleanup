@@ -79,6 +79,8 @@ const one = (entry) => STATES[entry.state] ?? (entry.can_restore ? "In the Recyc
 const moment = (at) => new Date(at * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const where = (f) => (f.area === "custom" ? f.root : (AREAS[f.area] ?? ""));
 const loose = (f) => f.area === "temp" || f.area === "cache";
+// Van alle gebruikers samen: Windows vraagt zelf om toestemming. Hetzelfde als `shared` in remove.rs.
+const shared = (f) => ["programData", "programFiles", "programFilesX86", "commonFiles"].includes(f.area);
 const group = (f) => (f.kept ? "kept" : loose(f) ? "temp" : f.label);
 const things = (rows) => (rows.some(loose) ? items : folders)(rows.length);
 const judged = (f) => (f.area === "cache" ? "Cache" : TEMP[f.label]);
@@ -135,7 +137,6 @@ function sorted() {
 function blocked(f) {
   if (f.kept) return { kind: "kept" };
   if (["inUse", "protected", "ghosts"].includes(f.label)) return { kind: "notAllowed" };
-  if (!f.can_trash) return { kind: "needsAdmin" };
   if (!fresh) return { kind: "oldResults" };
   return null;
 }
@@ -607,9 +608,11 @@ async function trash() {
   const many = rows.length > MANY_FOLDERS || total(rows) > MANY_BYTES;
   const one = rows.length === 1;
   const unsure = !doubts.length ? "" : one ? `CleanUp isn't sure that ${rows[0].name} can go. See why below. ` : `CleanUp isn't sure about ${doubts.length} of these ${things(rows)}. See why below. `;
+  const asks = rows.filter(shared).length;
+  const permission = asks ? ` Windows may ask for permission for ${asks === rows.length ? (one ? "this folder" : "these folders") : `${asks} of them`}.` : "";
   const yes = await ask({
     title: doubts.length ? "Are you sure?" : one ? `Move ${rows[0].name} to the Recycle Bin?` : `Move ${things(rows)} to the Recycle Bin?`,
-    text: `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.`,
+    text: `${unsure}${size(total(rows))}${one ? "" : " in total"}. You can restore ${one ? "it" : "them"} as long as ${one ? "it is" : "they are"} in the Recycle Bin.${permission}`,
     rows: [...doubts, ...rows.filter((f) => f.label !== "doubt")].map((f) => {
       const reasons = f.reasons.filter((r) => f.label === "doubt" || r.kind === "executables").map(explain);
       return el("li", {}, el("b", { textContent: f.name }), ` ${where(f)}, ${size(f.bytes)}`, ...(f.label === "doubt" ? [el("em", { textContent: "Not sure" })] : []), ...reasons.map((r) => el("small", { textContent: r })));
@@ -671,7 +674,7 @@ const remove = (rows, options) =>
   });
 
 const restore = (entry) =>
-  busy("Restoring…", async () => {
+  busy(entry.parts.some((e) => e.can_restore && shared(e)) ? "Restoring… Windows may ask for permission." : "Restoring…", async () => {
     try {
       const parts = back(entry);
       const failed = (await invoke("restore", { ids: parts.map((e) => e.id) })).filter((o) => o.refused);
