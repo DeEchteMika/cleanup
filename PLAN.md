@@ -83,5 +83,6 @@ Kan de app iets niet lezen of controleren, dan is het nooit "waarschijnlijk een 
 - [x] **v0.9.1: Drives**: één lijst met alle vaste schijven
 - [x] **v0.9.2: veiligheid**: twee agents hebben geprobeerd CleanUp kapot te krijgen; de gevallen staan als test in `mod hard_cases`
 - [x] **v1.0: openbaar**: code en installers samen in deze repo
-- [ ] **Later**: groeperen per programma, zoeken, in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
+- [x] **v1.1: zoeken en groeperen**: alleen voor het oog; `families.rs` telt nooit mee in het oordeel
+- [ ] **Later**: in een map kijken, caches van npm, pip en Playwright, grote, oude en dubbele bestanden, zip-kopie bij twijfel
 - [ ] **Misschien**: bijhouden wat programma's achterlaten

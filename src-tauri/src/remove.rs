@@ -602,6 +602,7 @@ mod tests {
             kept: false,
             sure: false,
             touched: None,
+            program: String::new(),
         }
     }
 
@@ -1000,6 +1001,7 @@ mod hard_cases {
             kept: false,
             sure: false,
             touched: None,
+            program: String::new(),
         };
         let start = look_again(&start, &Facts::default());
         let root = folder.parent().unwrap();

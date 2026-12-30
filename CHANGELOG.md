@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.0 (2026-12-30)
+
+- Search: type a name, folder, program or reason above the list, or press Ctrl+F. Select all only takes what you see, and CleanUp tells you if something you selected is out of sight
+- Group by program: everything that belongs to the same program together, with the total size and one box for the whole group. Click a group to fold it
+- This only changes what you see. What can be removed, and the checks before that, stay the same
+
 ## v1.0.0 (2026-12-30)
 
 - The first full version. The code and all versions are now together at github.com/DeEchteMika/cleanup

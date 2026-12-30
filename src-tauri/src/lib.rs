@@ -2,6 +2,7 @@ mod caches;
 mod custom;
 mod elevate;
 mod facts;
+mod families;
 mod icon;
 mod judge;
 mod menu;

@@ -33,6 +33,9 @@ let selected = null; // pad van een map, of nummer in het logboek
 let working = false;
 const sorting = {}; // per tabblad: [kolom, aflopend]
 const chosen = new Set();
+let search = "";
+let grouped = false; // bij elkaar per programma
+const closed = new Set(); // dichtgeklapte groepen
 
 /* ---------- Meldingen ---------- */
 
@@ -126,8 +129,39 @@ function rowsOf(name) {
   return report.found.filter((f) => group(f) === name);
 }
 
+/** Waarin je zoekt: alles wat je van een regel te zien krijgt. */
+const haystacks = new WeakMap();
+function haystack(f) {
+  if (!haystacks.has(f)) haystacks.set(f, [f.name, f.path, f.program ?? "", TABS[group(f)]?.[0] ?? "", where(f), ...f.reasons.map(explain)].join("\n").toLowerCase());
+  return haystacks.get(f);
+}
+
+/** Wat er in een tabblad overblijft bij de zoekopdracht. In Log en Broken entries zoek je niet. */
+function shown(name) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = rowsOf(name);
+  return words.length && name !== "log" && name !== "ghosts" ? rows.filter((f) => words.every((w) => haystack(f).includes(w))) : rows;
+}
+
+const GROUP = "group:";
+const family = (f) => (f.area === "temp" ? "Temporary files" : f.program || "");
+
+/** De regels per programma. Een programma met maar één regel krijgt geen kop. */
+function families(rows) {
+  const all = new Map();
+  for (const f of rows) {
+    const name = family(f) || key(f);
+    all.set(name, [...(all.get(name) ?? []), f]);
+  }
+  const list = [...all].map(([name, members]) => ({ name, members, bytes: total(members) }));
+  const [column, down] = sorting[tab] ?? [];
+  // Op grootte telt de hele groep; anders staat een groep waar zijn eerste regel hoort.
+  if (column === undefined || columns()[column][0] === "Size") list.sort((a, b) => (b.bytes - a.bytes) * (down === false ? -1 : 1));
+  return list;
+}
+
 function sorted() {
-  const rows = [...rowsOf(tab)];
+  const rows = [...shown(tab)];
   if (!sorting[tab]) return rows;
   const [column, down] = sorting[tab];
   const value = columns()[column][3];
@@ -144,7 +178,7 @@ function blocked(f) {
 }
 
 const isFolder = () => !viewing && tab !== "log" && tab !== "ghosts";
-const current = () => rowsOf(tab).find((row) => key(row) === selected);
+const current = () => shown(tab).find((row) => key(row) === selected);
 
 function box(f) {
   const why = blocked(f);
@@ -163,7 +197,72 @@ function toggle(f, on) {
   if (why) return say(`${f.name}: ${explain(why)}`);
   if (on) chosen.add(f.path);
   else chosen.delete(f.path);
-  totals();
+  // Ook het vakje van de groep klopt weer.
+  tickBoxes();
+}
+
+/** Wat er van een groep te kiezen valt, en hoeveel daarvan gekozen is. */
+function groupState(members) {
+  const free = members.filter((f) => !blocked(f));
+  const on = free.filter((f) => chosen.has(f.path)).length;
+  return { free, checked: on > 0 && on === free.length, indeterminate: on > 0 && on < free.length };
+}
+
+function toggleGroup(members, on) {
+  const { free } = groupState(members);
+  if (working) return;
+  if (!free.length) return say("Nothing in this group can be removed.");
+  for (const f of free) on ? chosen.add(f.path) : chosen.delete(f.path);
+  tickBoxes();
+}
+
+function fold(name) {
+  if (!closed.delete(name)) closed.add(name);
+  selected = GROUP + name;
+  show();
+  mark(true);
+}
+
+const headRows = new Map(); // de groepen die nu in beeld zijn: naam -> regels
+
+function groupRow({ name, members, bytes }) {
+  const tr = el("tr", { tabIndex: -1, className: "group" });
+  tr.dataset.key = GROUP + name;
+  tr.setAttribute("aria-expanded", !closed.has(name));
+  const { free, checked, indeterminate } = groupState(members);
+  const input = el("input", { type: "checkbox", checked, indeterminate, tabIndex: -1, title: free.length ? "Select the whole group" : "Nothing in this group can be removed" });
+  input.setAttribute("aria-label", `Select everything of ${name}`);
+  if (!free.length) input.setAttribute("aria-disabled", "true");
+  input.addEventListener("click", (event) => {
+    if (!free.length || working) event.preventDefault();
+  });
+  input.addEventListener("change", () => toggleGroup(members, input.checked));
+  tr.append(el("td", { className: "box" }, input));
+  const count = (label) => members.filter((f) => f.label === label && !f.kept).length;
+  const about = [["doubt", "not sure"], ["inUse", "in use"], ["protected", "protected"]].filter(([label]) => count(label)).map(([label, text]) => `${number(count(label))} ${text}`).join(", ");
+  const cells = { Name: name, Size: bytes ? size(bytes) : "", Files: members.some((f) => f.files !== null) ? number(members.reduce((sum, f) => sum + (f.files ?? 0), 0)) : "", Reason: about };
+  for (const [title, , , , numeric] of columns()) {
+    const td = el("td", { textContent: cells[title] ?? "", title: cells[title] ?? "", className: numeric ? "number" : "" });
+    if (title === "Name") {
+      td.prepend(el("i", { textContent: closed.has(name) ? "▶" : "▼" }));
+      td.append(` (${number(members.length)})`);
+      td.addEventListener("click", () => fold(name));
+    }
+    tr.append(td);
+  }
+  return tr;
+}
+
+/** Alle regels van de tabel, met koppen als je groepeert. */
+function tableRows(rows) {
+  headRows.clear();
+  if (!grouped || !isFolder()) return rows.map(tableRow);
+  return families(rows).flatMap(({ name, members, bytes }) => {
+    if (members.length === 1) return [tableRow(members[0])];
+    headRows.set(GROUP + name, members);
+    const inside = closed.has(name) ? [] : members.map((f) => Object.assign(tableRow(f), { className: "member" }));
+    return [groupRow({ name, members, bytes }), ...inside];
+  });
 }
 
 function tableRow(row) {
@@ -177,8 +276,8 @@ function tableRow(row) {
   return tr;
 }
 
-/** Alles in dit tabblad wat weg mag. Twijfel hoort daarbij: vooraf zie je die apart, met de reden. */
-const pickable = () => (isFolder() ? rowsOf(tab).filter((f) => !blocked(f)) : []);
+/** Alles wat je nu ziet en wat weg mag, dus zonder wat de zoekopdracht verbergt. Twijfel hoort daarbij: vooraf zie je die apart, met de reden. */
+const pickable = () => (isFolder() ? shown(tab).filter((f) => !blocked(f)) : []);
 
 function selectAll() {
   if (working) return;
@@ -194,14 +293,23 @@ function selectNone() {
 }
 
 function tickBoxes() {
-  if (isFolder()) for (const tr of $("tbody").children) tr.querySelector("input").checked = chosen.has(tr.dataset.key);
+  if (isFolder()) {
+    for (const tr of $("tbody").children) {
+      const members = headRows.get(tr.dataset.key);
+      const input = tr.querySelector("input");
+      if (members) {
+        const { checked, indeterminate } = groupState(members);
+        Object.assign(input, { checked, indeterminate });
+      } else input.checked = chosen.has(tr.dataset.key);
+    }
+  }
   totals();
 }
 
 function show() {
   $("#tabs").replaceChildren(
     ...Object.entries(TABS).map(([name, [title]]) => {
-      const button = el("button", { type: "button", tabIndex: name === tab ? 0 : -1 }, title, el("span", { textContent: report || name === "log" ? rowsOf(name).length : "" }));
+      const button = el("button", { type: "button", tabIndex: name === tab ? 0 : -1 }, title, el("span", { textContent: report || name === "log" ? shown(name).length : "" }));
       button.setAttribute("role", "tab");
       button.setAttribute("aria-selected", name === tab);
       button.addEventListener("click", () => go(name));
@@ -229,9 +337,9 @@ function show() {
   }
   $("thead tr").replaceChildren(...heads);
   const rows = sorted();
-  $("tbody").replaceChildren(...rows.map(tableRow));
-  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "You haven't removed anything yet." : working ? "Looking…" : report ? "Nothing here." : "Choose on the left where CleanUp should look, then click Scan.";
-  if (!current()) selected = null;
+  $("tbody").replaceChildren(...tableRows(rows));
+  $("#nothing").textContent = rows.length ? "" : tab === "log" ? "You haven't removed anything yet." : working && !report ? "Looking…" : report && search.trim() && isFolder() ? `Nothing found for "${search.trim()}" in this tab.` : working ? "Looking…" : report ? "Nothing here." : "Choose on the left where CleanUp should look, then click Scan.";
+  if (!current() && !headRows.has(selected)) selected = null;
   mark();
   totals();
   pie();
@@ -554,11 +662,11 @@ function totals() {
   $("#chosen").textContent = rows.length ? `${things(rows)} selected, ${size(total(rows))}` : "Nothing selected";
   if (isFolder() && report) {
     // Wat je in een ander tabblad koos, gaat ook mee; dat moet je kunnen zien.
-    const here = rowsOf(tab).filter((f) => chosen.has(f.path));
+    const here = shown(tab).filter((f) => chosen.has(f.path));
     const other = rows.length - here.length;
-    const fixed = rowsOf(tab).filter(blocked).length;
-    $("#picks b").textContent = `${number(here.length)} of ${number(rowsOf(tab).length)} selected${here.length ? `, ${size(total(here))}` : ""}`;
-    $("#picks span").textContent = [other && `${number(other)} more in other tabs`, fresh && fixed > 0 && `${number(fixed)} can't be removed now`].filter(Boolean).join(" · ");
+    const fixed = shown(tab).filter(blocked).length;
+    $("#picks b").textContent = `${number(here.length)} of ${number(shown(tab).length)} selected${here.length ? `, ${size(total(here))}` : ""}`;
+    $("#picks span").textContent = [other && `${number(other)} more ${search.trim() ? "that you don't see now" : "in other tabs"}`, fresh && fixed > 0 && `${number(fixed)} can't be removed now`].filter(Boolean).join(" · ");
   }
   buttons();
 }
@@ -823,10 +931,12 @@ $("tbody").addEventListener("mousedown", (event) => {
 });
 $("tbody").addEventListener("click", (event) => {
   // Een grijs vakje legt uit waarom het niet kan.
-  if (event.target.getAttribute("aria-disabled") === "true" && current()) toggle(current(), true);
+  if (event.target.getAttribute("aria-disabled") !== "true") return;
+  if (headRows.has(selected)) toggleGroup(headRows.get(selected), true);
+  else if (current()) toggle(current(), true);
 });
 $("tbody").addEventListener("dblclick", (event) => {
-  if (!event.target.closest(".box")) ACTIONS.open();
+  if (!event.target.closest(".box, .group")) ACTIONS.open();
 });
 $("#list").addEventListener("keydown", (event) => {
   if (!event.target.closest("tbody")) return;
@@ -839,10 +949,14 @@ $("#list").addEventListener("keydown", (event) => {
     const id = rows[Math.min(Math.max(to, 0), rows.length - 1)].dataset.key;
     selected = tab === "log" ? Number(id) : id;
     mark(true);
+  } else if (headRows.has(selected) && [" ", "Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+    event.preventDefault();
+    const name = selected.slice(GROUP.length);
+    if (event.key === " ") toggleGroup(headRows.get(selected), !groupState(headRows.get(selected)).checked);
+    else if (event.key === "Enter" || (event.key === "ArrowLeft") !== closed.has(name)) fold(name);
   } else if (event.key === " " && isFolder() && current()) {
     event.preventDefault();
     toggle(current(), !chosen.has(current().path));
-    rows[at].querySelector("input").checked = chosen.has(current().path);
   } else if (event.key === "Enter") {
     ACTIONS.open();
   }
@@ -852,7 +966,41 @@ $("#tabs").addEventListener("keydown", (event) => {
   const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
   if (step) go(names[(names.indexOf(tab) + step + names.length) % names.length]);
 });
+/** Een andere zoekopdracht verandert alleen wat je ziet, niet wat je gekozen hebt. */
+function find(text) {
+  if (text === search) return;
+  search = text;
+  $("#list").scrollTo(0, 0);
+  show();
+}
+let typing;
+$("#search").addEventListener("input", () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => find($("#search").value), 120);
+});
+// Deze toetsen horen hier bij de tekst. Kwamen ze bij de lijst terecht, dan zou Delete de vraag om weg te gooien openen.
+$("#search").addEventListener("keydown", (event) => {
+  if (event.key === "F5" || (event.ctrlKey && ["r", "f"].includes(event.key.toLowerCase()))) return;
+  event.stopPropagation();
+  if (["Escape", "Enter", "ArrowDown"].includes(event.key)) {
+    event.preventDefault();
+    clearTimeout(typing);
+    if (event.key === "Escape") $("#search").value = "";
+    find($("#search").value);
+    if (event.key !== "Escape") $('tbody tr[tabindex="0"]')?.focus();
+  }
+});
+$("#grouped").addEventListener("change", () => {
+  grouped = $("#grouped").checked;
+  localStorage.setItem("grouped", grouped);
+  show();
+});
 document.addEventListener("keydown", (event) => {
+  if (event.ctrlKey && event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    if (!$("#picks").hidden && !viewing && !document.querySelector("dialog[open]")) $("#search").select();
+    return;
+  }
   // F5 en Ctrl+R zouden de pagina opnieuw laden, en dan ben je de uitslag kwijt.
   if (event.key === "F5" || (event.ctrlKey && event.key.toLowerCase() === "r")) {
     event.preventDefault();
@@ -891,6 +1039,7 @@ listen("trashing", ({ payload: [done, all] }) => {
   say(`Checking and moving to the Recycle Bin: ${done + 1} of ${all}`);
 });
 
+grouped = $("#grouped").checked = localStorage.getItem("grouped") === "true";
 let off = [];
 try {
   const saved = JSON.parse(localStorage.getItem("off"));

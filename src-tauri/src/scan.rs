@@ -1,7 +1,7 @@
 //! Loopt de gekozen plekken langs. Leest alleen en volgt geen links naar andere mappen.
 
 use crate::{
-    caches, custom,
+    caches, custom, families,
     facts::{Facts, Ghost, dead_target, shortcut_folders, shortcuts_in},
     judge::{Area, Contents, Folder, Label, Reason, is_edge, judge, judge_temp, keep, reason, secret, stays, sure},
     names::{normal, squash, within},
@@ -41,6 +41,8 @@ pub struct Found {
     /// Wanneer er voor het laatst iets in veranderde.
     #[serde(skip)]
     pub touched: Option<SystemTime>,
+    /// Bij welk programma hij hoort, alleen om te groeperen. Zie `families`.
+    pub program: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -312,6 +314,7 @@ fn found(candidate: &Candidate, label: Label, reasons: Vec<Reason>, contents: Op
         age,
         kept: false,
         touched: contents.as_ref().and_then(|c| c.touched),
+        program: String::new(),
     }
 }
 
@@ -364,6 +367,7 @@ pub fn scan(areas: &[Area], folders: &[PathBuf], kept: &[String], progress: impl
     });
     let mut found = found.into_inner().unwrap();
     stay_whole(&mut found);
+    families::sort_out(&mut found);
     // Een lege cache is al schoon.
     found.retain(|f| f.area != Area::Cache || f.files != Some(0));
     // Snelkoppelingen die het doen, hoeven niet in beeld.
@@ -443,6 +447,13 @@ mod tests {
                 let why: Vec<String> = f.reasons.iter().map(|r| format!("{}:{}", r.kind, r.detail)).collect();
                 println!("{:?} {} {} | {} MB | {:?} d | {}", f.area, f.root.display(), f.name, f.bytes.unwrap_or(0) / 1_000_000, f.age, why.join("; "));
             }
+        }
+        let mut groups: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for f in report.found.iter().filter(|f| !f.program.is_empty()) {
+            groups.entry(&f.program).or_default().push(format!("{} [{:?}]", f.name, f.label));
+        }
+        for (name, all) in groups.iter().filter(|(_, all)| all.len() > 1) {
+            println!("GROEP {name} | {}", all.join(", "));
         }
         println!("\n== Spook {:#?}\nmislukt {:?}\n{:?}", report.ghosts, report.failed, start.elapsed());
     }
@@ -558,7 +569,7 @@ mod hard_cases {
 
     #[test]
     fn what_you_always_keep_stays_with_its_parent() {
-        let make = |path: &str| Found { area: Area::Custom, root: r"C:\x".into(), name: "a".into(), path: path.into(), label: Label::Leftover, reasons: vec![], bytes: None, files: None, age: None, kept: false, sure: true, touched: None };
+        let make = |path: &str| Found { area: Area::Custom, root: r"C:\x".into(), name: "a".into(), path: path.into(), label: Label::Leftover, reasons: vec![], bytes: None, files: None, age: None, kept: false, sure: true, touched: None, program: String::new() };
         let kept = [r"c:\x\a\b".to_string()];
         let see = |path: &str| {
             let mut found = make(path);
